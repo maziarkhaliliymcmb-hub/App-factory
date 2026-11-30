@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Validate the App Factory repository structure.
+
+Checks:
+  1. Playbook entries (Markdown front-matter and YAML lists) have valid ids,
+     statuses and kind-specific prefixes; ids are unique.
+  2. Entries with status `active` carry a decision_ref.
+  3. Role prompts are named <role>@<semver>.md.
+  4. playbook/VERSION is semver.
+  5. The experience-record example validates against the schema
+     (if the `jsonschema` package is installed; otherwise skipped with a note).
+  6. No CI workflow files exist under .github/workflows (templates only).
+
+Usage: python3 scripts/validate.py    (exit code 0 = ok, 1 = errors)
+Only uses the standard library, plus PyYAML / jsonschema when available.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PLAYBOOK = ROOT / "playbook"
+
+STATUSES = {"proposed", "experimental", "active", "deprecated"}
+ID_RE = re.compile(r"^PB-(ARC|STK|PAT|AVD|QA)-[0-9]{4}$")
+SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+PROMPT_RE = re.compile(r"^(architect|builder|qa)@[0-9]+\.[0-9]+\.[0-9]+\.md$")
+
+EXPECTED_PREFIX = {
+    "architecture/recipes": "ARC",
+    "patterns/preferred": "PAT",
+    "patterns/avoid": "AVD",
+    "stack/choices.yaml": "STK",
+    "qa/checklist.yaml": "QA",
+}
+
+errors: list[str] = []
+notes: list[str] = []
+seen_ids: dict[str, str] = {}
+
+
+def err(msg: str) -> None:
+    errors.append(msg)
+
+
+try:
+    import yaml  # type: ignore
+except ImportError:  # minimal fallback parser for our simple files
+    yaml = None
+
+
+def parse_simple_yaml_mapping(text: str) -> dict:
+    """Very small parser for flat `key: value` front-matter (fallback only)."""
+    out: dict = {}
+    for line in text.splitlines():
+        if not line or line.startswith((" ", "\t", "#")) or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        value = value.strip()
+        out[key.strip()] = None if value in ("", "null", "~") else value.strip("'\"")
+    return out
+
+
+def parse_simple_yaml_list(text: str) -> list[dict]:
+    """Fallback: parse a top-level list of flat mappings (`- id: ...`)."""
+    items: list[dict] = []
+    current: dict | None = None
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#") or not raw.strip():
+            continue
+        if raw.startswith("- "):
+            current = {}
+            items.append(current)
+            raw = raw[2:]
+        elif current is None:
+            continue
+        line = raw.strip()
+        if ":" in line:
+            key, _, value = line.partition(":")
+            value = value.strip()
+            current[key.strip()] = None if value in ("", "null", "~") else value.strip("'\"")
+    return items
+
+
+def check_entry(entry: dict, where: str, prefix: str) -> None:
+    eid = entry.get("id")
+    if not isinstance(eid, str) or not ID_RE.match(eid):
+        err(f"{where}: invalid or missing id {eid!r}")
+        return
+    if eid.split("-")[1] != prefix:
+        err(f"{where}: id {eid} should use prefix PB-{prefix}-")
+    if eid in seen_ids:
+        err(f"{where}: duplicate id {eid} (also in {seen_ids[eid]})")
+    seen_ids[eid] = where
+    status = entry.get("status")
+    if status not in STATUSES:
+        err(f"{where}: {eid} has invalid status {status!r}")
+    if status == "active" and not entry.get("decision_ref"):
+        err(f"{where}: {eid} is active but has no decision_ref")
+
+
+def check_markdown_entries(subdir: str) -> None:
+    prefix = EXPECTED_PREFIX[subdir]
+    for path in sorted((PLAYBOOK / subdir).glob("*.md")):
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+        if not m:
+            err(f"{rel}: missing YAML front-matter")
+            continue
+        meta = yaml.safe_load(m.group(1)) if yaml else parse_simple_yaml_mapping(m.group(1))
+        if not isinstance(meta, dict):
+            err(f"{rel}: front-matter is not a mapping")
+            continue
+        if path.stem != meta.get("id"):
+            err(f"{rel}: file name must equal id ({meta.get('id')})")
+        check_entry(meta, rel, prefix)
+
+
+def check_yaml_list(relpath: str) -> None:
+    prefix = EXPECTED_PREFIX[relpath]
+    path = PLAYBOOK / relpath
+    rel = path.relative_to(ROOT).as_posix()
+    if not path.exists():
+        err(f"{rel}: missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    items = yaml.safe_load(text) if yaml else parse_simple_yaml_list(text)
+    if not isinstance(items, list):
+        err(f"{rel}: must be a YAML list")
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            err(f"{rel}: list item is not a mapping")
+            continue
+        check_entry(item, rel, prefix)
+
+
+def check_prompts() -> None:
+    pdir = PLAYBOOK / "prompts"
+    roles = set()
+    for path in sorted(pdir.glob("*.md")):
+        if not PROMPT_RE.match(path.name):
+            err(f"{path.relative_to(ROOT)}: prompt file must be named <role>@x.y.z.md")
+        else:
+            roles.add(path.name.split("@")[0])
+    for role in ("architect", "builder", "qa"):
+        if role not in roles:
+            err(f"playbook/prompts: no prompt for role {role}")
+
+
+def check_version() -> None:
+    vfile = PLAYBOOK / "VERSION"
+    if not vfile.exists() or not SEMVER_RE.match(vfile.read_text().strip()):
+        err("playbook/VERSION: missing or not semver")
+
+
+def check_schema_example() -> None:
+    schema_path = ROOT / "schemas" / "experience-record.schema.json"
+    example_path = ROOT / "schemas" / "experience-record.example.json"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        example = json.loads(example_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        err(f"schemas: cannot load JSON ({exc})")
+        return
+    try:
+        import jsonschema  # type: ignore
+    except ImportError:
+        notes.append("jsonschema not installed: skipped schema validation of the example")
+        return
+    validator = jsonschema.Draft202012Validator(schema)
+    for e in validator.iter_errors(example):
+        path = "/".join(str(p) for p in e.absolute_path) or "(root)"
+        err(f"schemas/experience-record.example.json: {path}: {e.message}")
+    for entry in example.get("features", {}).get("playbook_entries_used", []):
+        if entry not in seen_ids:
+            notes.append(f"example references {entry}, which is not in the Playbook (allowed for examples)")
+
+
+def check_no_active_workflows() -> None:
+    wf = ROOT / ".github" / "workflows"
+    if wf.exists() and any(wf.iterdir()):
+        err(".github/workflows: workflows are owner-only; keep CI files in ci-templates/")
+
+
+def main() -> int:
+    for subdir in ("architecture/recipes", "patterns/preferred", "patterns/avoid"):
+        check_markdown_entries(subdir)
+    for relpath in ("stack/choices.yaml", "qa/checklist.yaml"):
+        check_yaml_list(relpath)
+    check_prompts()
+    check_version()
+    check_schema_example()
+    check_no_active_workflows()
+
+    for n in notes:
+        print(f"note: {n}")
+    if errors:
+        for e in errors:
+            print(f"error: {e}")
+        print(f"FAILED: {len(errors)} error(s)")
+        return 1
+    print(f"OK: {len(seen_ids)} Playbook entries, prompts, VERSION, schema example")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cie.local/schemas/app-factory/experience-record/0.2.0",
+  "title": "App Factory experience record",
+  "description": "Minimal, pattern-only telemetry emitted by one App Factory stage and sent to 36OS AGP through POST /v1/genome/experiences. It reuses the AGP envelope from feature/agp-experience-reporting. There are deliberately NO free-text fields: source code, prompts, task objectives, tool arguments/outputs, repository names, user data and credentials can never appear in a valid record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "experience_id",
+    "source_type",
+    "source_id",
+    "genome_version",
+    "features",
+    "prediction",
+    "observed_outcome",
+    "metrics",
+    "evidence_refs",
+    "quality_score",
+    "data_classification"
+  ],
+  "properties": {
+    "experience_id": {
+      "type": "string",
+      "pattern": "^EXP-AF-[A-F0-9]{24}$",
+      "description": "EXP-AF- + first 24 hex chars (upper case) of SHA-256 over the CIE task id."
+    },
+    "source_type": { "const": "app_factory_stage" },
+    "source_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+      "description": "CIE task id of the stage run."
+    },
+    "genome_version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,32}$",
+      "examples": ["M36-v1"]
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_digest",
+        "app_category",
+        "platform_targets",
+        "stack",
+        "stage",
+        "agent_role",
+        "model_family",
+        "prompt_version",
+        "playbook_version",
+        "playbook_entries_used",
+        "issue_size"
+      ],
+      "properties": {
+        "project_digest": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{24}$",
+          "description": "SHA-256 prefix of the app project id. Groups stages of one app without revealing which app it is."
+        },
+        "app_category": {
+          "enum": [
+            "ecommerce", "social", "productivity", "media", "utility",
+            "education", "health_fitness", "finance", "travel_maps",
+            "game_casual", "internal_tool", "other"
+          ]
+        },
+        "platform_targets": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["android", "ios"] }
+        },
+        "stack": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["framework", "backend", "state_management"],
+          "properties": {
+            "framework": {
+              "enum": ["flutter", "react_native", "kotlin_multiplatform", "native_android", "native_ios", "native_both", "hybrid", "other"],
+              "description": "Chosen per project and justified in an ADR (owner policy: Hybrid-capable, no mandatory default). native_both = separate Kotlin and Swift codebases; hybrid = cross-platform layer plus native modules."
+            },
+            "backend": {
+              "enum": ["firebase", "supabase", "custom_api", "none", "other"]
+            },
+            "state_management": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,32}$",
+              "examples": ["riverpod", "bloc", "redux_toolkit", "zustand", "swiftui_observable", "none"]
+            }
+          }
+        },
+        "stage": {
+          "enum": ["ARCH_SPEC", "ARCH_SCAFFOLD", "IMPLEMENT_FEATURE", "ARCH_REVIEW", "QA_RELEASE"]
+        },
+        "agent_role": { "enum": ["architect", "builder", "qa"] },
+        "model_family": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.-]{1,32}$",
+          "examples": ["claude", "gemini", "gpt", "apple_fm", "qwen_local"]
+        },
+        "prompt_version": {
+          "type": "string",
+          "pattern": "^(architect|builder|qa)@[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "playbook_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "playbook_entries_used": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^PB-[A-Z]{2,5}-[0-9]{4}$" },
+          "description": "Ids of the Playbook entries the agent applied. This closes the learning loop: outcomes can be attributed to entries."
+        },
+        "experiment_arm": {
+          "type": ["string", "null"],
+          "pattern": "^EXP-H-[0-9]{4}:[a-z0-9_]{1,16}$",
+          "description": "Set only when the run was assigned to an approved experiment, e.g. EXP-H-0007:variant_b."
+        },
+        "issue_size": { "enum": ["xs", "s", "m", "l", "n/a"] }
+      }
+    },
+    "prediction": {
+      "description": "What the agent expected before running. Lets the learning worker measure calibration. Null if not provided.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expected_success", "expected_review_rounds"],
+          "properties": {
+            "expected_success": { "type": "boolean" },
+            "expected_review_rounds": { "type": "integer", "minimum": 0, "maximum": 10 }
+          }
+        }
+      ]
+    },
+    "observed_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "review_rounds", "ci", "qa_findings", "human_escalation"],
+      "properties": {
+        "status": {
+          "enum": ["completed", "partial_or_failed", "failed", "escalated_to_human"]
+        },
+        "review_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Architect review/fix loops for this issue. The policy cap is 3; values above 3 mean the cap was overridden by the owner."
+        },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["runs", "failed_runs", "failure_categories"],
+          "properties": {
+            "runs": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failed_runs": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failure_categories": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 10,
+              "items": {
+                "enum": [
+                  "build_config", "dependency", "compile_error", "test_failure",
+                  "lint", "signing", "timeout", "flaky", "other"
+                ]
+              }
+            }
+          }
+        },
+        "qa_findings": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["category", "severity", "platform"],
+            "properties": {
+              "category": {
+                "enum": [
+                  "crash", "state_management", "navigation", "permissions",
+                  "networking", "data_persistence", "performance", "accessibility",
+                  "security", "ui_layout", "store_compliance", "localization", "other"
+                ]
+              },
+              "severity": { "enum": ["blocker", "major", "minor"] },
+              "platform": { "enum": ["android", "ios", "both"] }
+            }
+          }
+        },
+        "human_escalation": { "type": "boolean" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["success_ratio", "duration_seconds"],
+      "properties": {
+        "success_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "duration_seconds": { "type": "integer", "minimum": 0, "maximum": 604800 },
+        "tokens_total": { "type": ["integer", "null"], "minimum": 0 },
+        "cost_usd": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "pattern": "^(cie|factory):[a-z_-]{1,32}:[A-Za-z0-9._-]{1,128}$"
+      },
+      "description": "Opaque internal references only (e.g. cie:worker-task:<id>, cie:run:<id>). Never repository URLs or project names."
+    },
+    "quality_score": { "type": "number", "minimum": 0, "maximum": 1 },
+    "data_classification": { "const": "operational_internal" }
+  }
+}

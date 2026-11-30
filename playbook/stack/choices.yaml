@@ -1,0 +1,38 @@
+# Decision rules for technology selection (Hybrid-capable: no mandatory default).
+# The architect scores the project against docs/technology-selection.md and uses these rules as input.
+# All entries are seeded and proposed until the owner approves the initial Playbook.
+
+- id: PB-STK-0001
+  status: proposed
+  origin: seeded
+  rule: Single target platform with deep OS integration → native for that platform (Kotlin or Swift).
+  evidence: { experience_count: 0 }
+  decision_ref: null
+
+- id: PB-STK-0002
+  status: proposed
+  origin: seeded
+  rule: Both platforms, mostly standard UI/network/storage, same UX on both → cross-platform (Flutter or React Native).
+  evidence: { experience_count: 0 }
+  decision_ref: null
+
+- id: PB-STK-0003
+  status: proposed
+  origin: seeded
+  rule: Both platforms with a few capabilities needing native APIs or performance → hybrid (cross-platform core + native modules), each native module justified in an ADR.
+  evidence: { experience_count: 0 }
+  decision_ref: null
+
+- id: PB-STK-0004
+  status: proposed
+  origin: seeded
+  rule: If no macOS CI runner is available, record the iOS build/test limitation in the ADR before choosing; do not claim iOS readiness without a valid build path.
+  evidence: { experience_count: 0 }
+  decision_ref: null
+
+- id: PB-STK-0005
+  status: proposed
+  origin: seeded
+  rule: Add a backend only when a PRD requirement needs shared or server-side data; prefer a managed backend (e.g. Supabase or Firebase) for the pilot and record data sensitivity.
+  evidence: { experience_count: 0 }
+  decision_ref: null

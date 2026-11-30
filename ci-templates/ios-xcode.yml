@@ -1,0 +1,43 @@
+# TEMPLATE — inactive. Owner copies to .github/workflows/ in an app repo.
+# WARNING: macOS runners cost about 10x Linux minutes on private repositories.
+name: ios-ci
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      SCHEME: App                         # EDIT: Xcode scheme
+      PROJECT: App.xcodeproj              # EDIT: or use -workspace App.xcworkspace
+      DESTINATION: "platform=iOS Simulator,name=iPhone 16"   # EDIT: PRD device profile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build and test (no signing)
+        run: |
+          xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination "$DESTINATION" \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-results
+          path: TestResults.xcresult
