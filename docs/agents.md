@@ -1,41 +1,51 @@
-# Agent assignment
+# Agent roles and runtime boundaries
 
-Owner decision, 2026-11-30.
+Status: **role allocation under owner review** (2026-11-30). Role contracts are stable; model-to-role assignments are not yet approved. This document does not activate an agent or runtime.
 
-| Role | Agent | Runs where | Stages | Prompt |
-|---|---|---|---|---|
-| 1. Architect and reviewer | **Claude** | Claude session with GitHub access, branch `agent/claude-*` | ARCH_SPEC, ARCH_SCAFFOLD, ARCH_REVIEW | `playbook/prompts/architect@1.0.0.md` |
-| 2. Builder | **Qwen, local** (Ollama, owner's Windows PC) driven by a coding-agent harness | Owner's PC; pushes `feat/*` branches | IMPLEMENT_FEATURE | `playbook/prompts/builder@1.0.0.md` |
-| 3. QA | **ChatGPT** | ChatGPT session, reads CI results and artifacts | QA_RELEASE | `playbook/prompts/qa@1.0.0.md` |
+## Roles
 
-Three different model families: the reviewer and QA never grade their own work.
+| Role | Responsibility | Model assignment | Execution boundary |
+|---|---|---|---|
+| Architect / reviewer | Produce PRD, ADR, architecture and scaffold; review builder PRs | Pending owner selection | Repository artifacts and feature-branch PRs only |
+| Builder | Implement one issue per branch/PR and run available local checks | Qwen must run locally on the owner's iPhone; final agent allocation and harness are pending owner decision | Local inference is separate from file, Git and test tools; unrestricted device access is not assumed |
+| QA | Independently verify acceptance criteria and prepare a test report | Pending owner selection | Separate session from builder; consumes CI evidence and app artifacts |
 
-## Builder setup (local Qwen)
+The reviewer and QA must not grade their own work. The owner may choose different model families for these roles, but role separation and independent evidence remain mandatory.
 
-The model alone cannot edit files or run tests. It needs a harness on the PC. Pick one:
+## Qwen on iPhone: required architecture
 
-| Harness | Why | Start |
-|---|---|---|
-| **Aider** (recommended first) | Git-native: edits files, auto-commits, easy undo | `aider --model ollama_chat/<qwen-model>` inside the app repo, on a `feat/*` branch |
-| OpenCode | Full agent loop (runs commands, tests) | `ollama launch opencode --model <qwen-model>` |
+The Qwen inference runtime must be on the iPhone. The previous Windows PC + Ollama + Aider/OpenCode assumption is withdrawn.
 
-Requirements on the PC:
-- Ollama running with the Qwen model already used by CIE's local-model-worker (e.g. the 27B model); set a context length of at least 32K.
-- Git, plus the app's toolchain to run tests before pushing: Android SDK / Gradle, or Flutter. iOS cannot be built on Windows; iOS checks run only in CI on macOS.
-- GitHub access for pushing: the owner's own login on the PC (`gh auth login`) or a fine-grained token limited to the app repo with Contents + Pull requests. The owner keeps this credential; it is never written into the repo.
+The Builder consists of two separately testable parts:
 
-Workflow per issue:
-1. `git switch -c feat/<n>-<slug>` from `main`.
-2. Start the harness, give it the issue text and `builder@1.0.0.md`, and add only the files the issue touches.
-3. Harness implements and runs the tests locally.
-4. Push the branch and open a PR with the repo template (owner, or the harness via `gh pr create`).
-5. Claude reviews; the builder fixes; at most 3 rounds.
+1. **Inference runtime (iPhone):** loads the owner-approved Qwen model locally, exposes a documented local interface, and records model/version, quantization, context length, latency, memory pressure and thermal behaviour.
+2. **Execution adapter (not yet selected):** receives a bounded task from the model and performs only explicitly granted operations such as reading an allowlisted project workspace, proposing file edits, creating a feature branch, and returning test/CI evidence. The adapter must not receive repository administration, secrets, signing keys or publishing permissions.
 
-Limits to plan for:
-- Runs only while the PC is on; slower than cloud agents.
-- A local 27B-class model needs small, very explicit issues. The architect therefore writes issues with exact files, function signatures and test names.
-- Builder output is never trusted without CI and review.
+An OpenAI-compatible chat endpoint alone does not provide filesystem, shell, Git or build access. iOS app sandboxing also means that a model running on iPhone must not be assumed to have unrestricted access to repositories or command-line toolchains. Any bridge to Files, a Git client, remote CI or a controlled execution service must be selected and tested as a separate component.
+
+**Builder activation is prohibited** until an end-to-end proof demonstrates local Qwen inference on iPhone; scoped project-file read/write; safe diff review; branch/commit or PR creation; deterministic CI; cancellation and rollback; and no access outside the approved workspace. If a capability cannot run on-device, the ADR must identify the external component and its exact permissions rather than describing it as local execution.
+
+## Runtime acceptance checklist
+
+Before assigning Qwen to an active Builder workflow, record:
+
+- Exact model identifier, quantization, runtime/app version and licence.
+- Available memory, peak memory, context length, tokens/second, cold-start time and thermal throttling on the target iPhone.
+- Offline behaviour and whether prompts or code leave the device.
+- Authentication and network exposure of the local model endpoint.
+- Exact file, Git and command capabilities of the execution adapter.
+- Permission boundaries, audit trail, cancellation, rollback and failure handling.
+- A repeatable small coding task with expected diff and passing CI evidence.
+
+## Role workflow
+
+1. Architect prepares the PRD, ADR, architecture and issues. The owner approves Gate A before implementation.
+2. Builder receives one approved issue, creates one feature branch, implements only the stated scope and opens one PR.
+3. CI supplies deterministic build/test results.
+4. Architect reviews conformance; at most three fix rounds, then escalation to the owner.
+5. QA works in an independent session and reports findings against the exact commit.
+6. Owner alone approves merge, signing, distribution and publishing.
 
 ## Later automation (not enabled)
 
-CIE's `feature/cie-local-model-worker-v1` worker could claim `IMPLEMENT_FEATURE` tasks so the builder runs without manual start. It is analysis-only today; giving it write access needs a separate owner decision.
+CIE dispatch, autonomous task claiming, write-enabled workers and production activation remain disabled. Any such capability requires a separate owner decision and least-privilege review.
