@@ -44,7 +44,7 @@ class RepositoryContractTests(unittest.TestCase):
         schema = json.loads((ROOT / 'schemas/experience-record.schema.json').read_text(encoding='utf-8'))
         allowed = set(schema['properties']['observed_outcome']['properties']['qa_findings']['items']['properties']['severity']['enum'])
         prompt = (ROOT / 'playbook/prompts/qa@1.0.0.md').read_text(encoding='utf-8')
-        match = re.search(r'severity \\(([^)]+)\\)', prompt)
+        match = re.search(r'severity \(([^)]+)\)', prompt)
         self.assertIsNotNone(match)
         self.assertEqual(set(match.group(1).replace('`', '').split('|')), allowed)
         self.assertEqual(allowed, {'blocker', 'major', 'minor'})
