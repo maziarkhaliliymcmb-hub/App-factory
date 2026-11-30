@@ -6,7 +6,10 @@
   "features": {
     "project_digest": "A1B2C3D4E5F60718293A4B5C",
     "app_category": "ecommerce",
-    "platform_targets": ["android", "ios"],
+    "platform_targets": [
+      "android",
+      "ios"
+    ],
     "stack": {
       "framework": "flutter",
       "backend": "supabase",
@@ -14,11 +17,10 @@
     },
     "stage": "IMPLEMENT_FEATURE",
     "agent_role": "builder",
-    "model_family": "gemini",
-    "prompt_version": "builder@1.0.3",
-    "playbook_version": "0.4.0",
-    "playbook_entries_used": ["PB-PAT-0003", "PB-AVD-0001"],
-    "experiment_arm": "EXP-H-0002:variant_b",
+    "model_family": "qwen_local",
+    "prompt_version": "builder@1.0.0",
+    "playbook_version": "0.1.0",
+    "playbook_entries_used": [],
     "issue_size": "m"
   },
   "prediction": {
@@ -31,10 +33,16 @@
     "ci": {
       "runs": 3,
       "failed_runs": 1,
-      "failure_categories": ["test_failure"]
+      "failure_categories": [
+        "test_failure"
+      ]
     },
     "qa_findings": [
-      { "category": "state_management", "severity": "major", "platform": "both" }
+      {
+        "category": "state_management",
+        "severity": "major",
+        "platform": "both"
+      }
     ],
     "human_escalation": false
   },
@@ -44,7 +52,10 @@
     "tokens_total": 182000,
     "cost_usd": null
   },
-  "evidence_refs": ["cie:worker-task:task_01JF8K2M4N6P8Q0R2S4T6V8W0X", "cie:run:run_0042"],
+  "evidence_refs": [
+    "cie:worker-task:task_01JF8K2M4N6P8Q0R2S4T6V8W0X",
+    "cie:run:run_0042"
+  ],
   "quality_score": 0.67,
   "data_classification": "operational_internal"
 }
