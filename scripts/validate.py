@@ -170,16 +170,65 @@ def check_schema_example() -> None:
     try:
         import jsonschema  # type: ignore
     except ImportError:
-        notes.append("jsonschema not installed: skipped schema validation of the example")
+        err("jsonschema is required; install requirements-dev.txt")
         return
     validator = jsonschema.Draft202012Validator(schema)
     for e in validator.iter_errors(example):
         path = "/".join(str(p) for p in e.absolute_path) or "(root)"
         err(f"schemas/experience-record.example.json: {path}: {e.message}")
-    for entry in example.get("features", {}).get("playbook_entries_used", []):
+    features = example.get("features", {})
+    version = (PLAYBOOK / "VERSION").read_text(encoding="utf-8").strip()
+    if features.get("playbook_version") != version:
+        err("schemas/experience-record.example.json: playbook_version must match playbook/VERSION")
+    prompt_version = features.get("prompt_version")
+    if isinstance(prompt_version, str) and not (PLAYBOOK / "prompts" / f"{prompt_version}.md").is_file():
+        err(f"schemas/experience-record.example.json: prompt_version {prompt_version!r} has no prompt file")
+    for entry in features.get("playbook_entries_used", []):
         if entry not in seen_ids:
-            notes.append(f"example references {entry}, which is not in the Playbook (allowed for examples)")
+            err(f"schemas/experience-record.example.json: unknown Playbook entry {entry}")
 
+
+
+def check_severity_contract() -> None:
+    schema_path = ROOT / "schemas" / "experience-record.schema.json"
+    qa_prompt = PLAYBOOK / "prompts" / "qa@1.0.0.md"
+    pipeline = ROOT / "docs" / "pipeline.md"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        schema_values = set(schema["properties"]["observed_outcome"]["properties"]["qa_findings"]["items"]["properties"]["severity"]["enum"])
+        qa_text = qa_prompt.read_text(encoding="utf-8")
+        pipeline_text = pipeline.read_text(encoding="utf-8").lower()
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        err(f"severity contract: cannot inspect sources ({exc})")
+        return
+    expected = {"blocker", "major", "minor"}
+    match = re.search(r"severity \\(([^)]+)\\)", qa_text)
+    prompt_values = set(match.group(1).replace("`", "").split("|")) if match else set()
+    if schema_values != expected:
+        err(f"schema QA severities must be {sorted(expected)}")
+    if prompt_values != schema_values:
+        err(f"QA prompt severities {sorted(prompt_values)} do not match schema {sorted(schema_values)}")
+    if "no open `blocker` or `major`" not in pipeline_text:
+        err("pipeline definition of done must use blocker/major severity terms")
+
+
+def check_ci_templates() -> None:
+    template_dir = ROOT / "ci-templates"
+    files = sorted(template_dir.glob("*.yml")) + sorted(template_dir.glob("*.yaml"))
+    if not files:
+        err("ci-templates: no YAML templates found")
+        return
+    if yaml is None:
+        err("PyYAML is required to parse CI templates; install requirements-dev.txt")
+        return
+    for path in files:
+        try:
+            parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            err(f"{path.relative_to(ROOT)}: invalid YAML ({exc})")
+            continue
+        if not isinstance(parsed, dict) or not parsed.get("jobs"):
+            err(f"{path.relative_to(ROOT)}: expected a workflow mapping with jobs")
 
 def check_no_active_workflows() -> None:
     wf = ROOT / ".github" / "workflows"
@@ -195,6 +244,8 @@ def main() -> int:
     check_prompts()
     check_version()
     check_schema_example()
+    check_severity_contract()
+    check_ci_templates()
     check_no_active_workflows()
 
     for n in notes:
@@ -204,7 +255,7 @@ def main() -> int:
             print(f"error: {e}")
         print(f"FAILED: {len(errors)} error(s)")
         return 1
-    print(f"OK: {len(seen_ids)} Playbook entries, prompts, VERSION, schema example")
+    print(f"OK: {len(seen_ids)} Playbook entries, prompts, versions, schema example, severity contract and CI templates")
     return 0
 
 
