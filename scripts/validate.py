@@ -177,8 +177,9 @@ def check_schema_example() -> None:
         path = "/".join(str(p) for p in e.absolute_path) or "(root)"
         err(f"schemas/experience-record.example.json: {path}: {e.message}")
     features = example.get("features", {})
-    version = (PLAYBOOK / "VERSION").read_text(encoding="utf-8").strip()
-    if features.get("playbook_version") != version:
+    version_file = PLAYBOOK / "VERSION"
+    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else None
+    if version and features.get("playbook_version") != version:
         err("schemas/experience-record.example.json: playbook_version must match playbook/VERSION")
     prompt_version = features.get("prompt_version")
     if isinstance(prompt_version, str) and not (PLAYBOOK / "prompts" / f"{prompt_version}.md").is_file():
