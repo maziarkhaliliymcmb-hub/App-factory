@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cie.local/schemas/app-factory/experience-record/0.2.0",
   "title": "App Factory experience record",
-  "description": "Minimal, pattern-only telemetry emitted by one App Factory stage and sent to 36OS AGP through POST /v1/genome/experiences. It reuses the AGP envelope from feature/agp-experience-reporting. There are deliberately NO free-text fields: source code, prompts, task objectives, tool arguments/outputs, repository names, user data and credentials can never appear in a valid record.",
+  "description": "Minimal, pattern-only telemetry emitted by one App Factory stage and sent to 36OS AGP through POST /v1/genome/experiences. It reuses the AGP envelope from feature/agp-experience-reporting. The schema deliberately excludes free-text fields, reducing the chance of collecting source code, prompts, task objectives, tool arguments/outputs, repository names, user data or credentials. Schema validation does not guarantee privacy: opaque identifiers and deterministic digests may still be linkable, and collection, access and retention controls are required.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -28,7 +28,7 @@
     "source_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-      "description": "CIE task id of the stage run."
+      "description": "Internal CIE task identifier. Treat as potentially linkable operational metadata; do not include personal or secret material."
     },
     "genome_version": {
       "type": "string",
@@ -55,7 +55,7 @@
         "project_digest": {
           "type": "string",
           "pattern": "^[A-F0-9]{24}$",
-          "description": "SHA-256 prefix of the app project id. Groups stages of one app without revealing which app it is."
+          "description": "Deterministic SHA-256 prefix of the app project id. This is a pseudonymous correlation key, not anonymization; it may be linkable across records and should not be treated as safe for unrestricted telemetry."
         },
         "app_category": {
           "enum": [
@@ -212,7 +212,7 @@
         "type": "string",
         "pattern": "^(cie|factory):[a-z_-]{1,32}:[A-Za-z0-9._-]{1,128}$"
       },
-      "description": "Opaque internal references only (e.g. cie:worker-task:<id>, cie:run:<id>). Never repository URLs or project names."
+      "description": "Internal references only (e.g. cie:worker-task:<id>, cie:run:<id>). These references may still be linkable to operational records; never include repository URLs, project names, personal data or secrets."
     },
     "quality_score": { "type": "number", "minimum": 0, "maximum": 1 },
     "data_classification": { "const": "operational_internal" }
