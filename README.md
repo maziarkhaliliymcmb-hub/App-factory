@@ -9,7 +9,8 @@ A governed chain of AI agents that designs, builds, tests and prepares **Android
 - Product: mobile apps for Android and iOS of any category and complexity.
 - Backend, database or API work is done only when an app needs it, as a supporting part of that app.
 - Technology is chosen per project (Hybrid-capable policy, no mandatory default) and recorded in an ADR — see [docs/technology-selection.md](docs/technology-selection.md).
-- Agents: Claude (architect/reviewer), local Qwen via Ollama (builder), ChatGPT (QA) — see [docs/agents.md](docs/agents.md).
+- Agent roles are Architect/Reviewer, Builder and independent QA. Model-to-role assignments are **pending owner selection**.
+- Qwen must run locally on the owner's iPhone. Its execution adapter for project files, Git and tests is a separate, not-yet-selected component — see [docs/agents.md](docs/agents.md).
 - Every app the factory builds lives in **its own repository**. This repository is the factory, not the apps.
 
 ## Pipeline at a glance
@@ -24,7 +25,7 @@ A governed chain of AI agents that designs, builds, tests and prepares **Android
 | 5 | Agent 3 — QA | Test report, findings, release candidate (APK/AAB, IPA) | Independent session |
 | 6 | Owner | Signing, distribution, publishing | **Owner only** |
 
-Agents communicate only through repository artifacts (PRD, ADR, issues, PRs, test reports, release manifests) — never through free chat.
+Agents communicate through repository artifacts (PRD, ADR, issues, PRs, test reports and release manifests), not undocumented free-chat state.
 
 ## Repository layout
 
@@ -36,19 +37,22 @@ templates/                PRD, ADR, issue, test report, release manifest templat
 playbook/                 learned + seeded guidance read by agents (governed, versioned)
 schemas/                  experience record sent to 36OS AGP after each stage
 ci-templates/             CI workflow templates; inactive until the owner copies them into an app repo
-scripts/                  local validators (Playbook entries, schema example)
+scripts/                  repository and contract validator
+tests/                    repeatable validator regression tests
 ```
 
 ## Learning
 
-After every stage a pattern-only experience record ([schemas/experience-record.schema.json](schemas/experience-record.schema.json)) is reported through CIE to 36OS AGP. Records have no free-text fields, so code, prompts, repository names and user data cannot leak into learning. What improves is the [Playbook](playbook/README.md), and only through experiments plus owner approval — model weights are never trained by this path.
+After every stage a pattern-only experience record ([schemas/experience-record.schema.json](schemas/experience-record.schema.json)) is reported through CIE to 36OS AGP. Records have no free-text fields, reducing collection risk. This is not a privacy guarantee: internal identifiers and deterministic digests may remain linkable. Review data minimization, access, retention and identifier design before enabling telemetry. What improves is the [Playbook](playbook/README.md), and only through experiments plus owner approval — model weights are never trained by this path.
 
 ## Relationship to CIE
 
-[CIE](https://github.com/maziarkhaliliymcmb-hub/collective-intelligence-engine) is the execution and governance engine (task queue, approvals, Runs / Agent Analyses / Decisions in Notion). App Factory holds no CIE-specific logic and works for apps unrelated to CIE.
+CIE may provide a future execution and governance integration. App Factory's core contracts must remain usable without CIE; integration belongs behind a separately versioned adapter and must not make an AGP endpoint a hard dependency.
 
 ## Validate locally
 
 ```bash
+python3 -m pip install -r requirements-dev.txt
 python3 scripts/validate.py
+python3 -m unittest discover -s tests -v
 ```
