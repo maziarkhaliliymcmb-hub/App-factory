@@ -35,7 +35,7 @@ docs/                     pipeline, agent assignment, technology selection, pilo
 templates/                PRD, ADR, issue, test report, release manifest templates copied into each app repo
 .github/                  issue and PR templates (no workflows)
 playbook/                 learned + seeded guidance read by agents (governed, versioned)
-schemas/                  experience record sent to 36OS AGP after each stage
+schemas/                  experience-record contract for a future, optional CIE/AGP adapter
 ci-templates/             CI workflow templates; inactive until the owner copies them into an app repo
 scripts/                  repository and contract validator
 tests/                    repeatable validator regression tests
@@ -43,7 +43,7 @@ tests/                    repeatable validator regression tests
 
 ## Learning
 
-After every stage a pattern-only experience record ([schemas/experience-record.schema.json](schemas/experience-record.schema.json)) is reported through CIE to 36OS AGP. Records have no free-text fields, reducing collection risk. This is not a privacy guarantee: internal identifiers and deterministic digests may remain linkable. Review data minimization, access, retention and identifier design before enabling telemetry. What improves is the [Playbook](playbook/README.md), and only through experiments plus owner approval — model weights are never trained by this path.
+When an approved CIE/AGP integration is enabled, a pattern-only experience record ([schemas/experience-record.schema.json](schemas/experience-record.schema.json)) may be emitted for each stage. Records have no free-text fields, reducing collection risk. This is not a privacy guarantee: internal identifiers and deterministic digests may remain linkable. Review data minimization, access, retention and identifier design before enabling telemetry. What improves is the [Playbook](playbook/README.md), and only through experiments plus owner approval — model weights are never trained by this path.
 
 ## Relationship to CIE
 
