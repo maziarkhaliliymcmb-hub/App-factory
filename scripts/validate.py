@@ -8,11 +8,11 @@ Checks:
   3. Role prompts are named <role>@<semver>.md.
   4. playbook/VERSION is semver.
   5. The experience-record example validates against the schema
-     (if the `jsonschema` package is installed; otherwise skipped with a note).
+     (requires the development dependencies in requirements-dev.txt).
   6. No CI workflow files exist under .github/workflows (templates only).
 
 Usage: python3 scripts/validate.py    (exit code 0 = ok, 1 = errors)
-Only uses the standard library, plus PyYAML / jsonschema when available.
+Requires PyYAML and jsonschema from requirements-dev.txt.
 """
 from __future__ import annotations
 
@@ -202,7 +202,7 @@ def check_severity_contract() -> None:
         err(f"severity contract: cannot inspect sources ({exc})")
         return
     expected = {"blocker", "major", "minor"}
-    match = re.search(r"severity \\(([^)]+)\\)", qa_text)
+    match = re.search(r"severity \(([^)]+)\)", qa_text)
     prompt_values = set(match.group(1).replace("`", "").split("|")) if match else set()
     if schema_values != expected:
         err(f"schema QA severities must be {sorted(expected)}")
