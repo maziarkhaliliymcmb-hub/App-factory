@@ -7,7 +7,7 @@ Status: **role allocation under owner review** (2026-11-30). Role contracts are 
 | Role | Responsibility | Model assignment | Execution boundary |
 |---|---|---|---|
 | Architect / reviewer | Produce PRD, ADR, architecture and scaffold; review builder PRs | Pending owner selection | Repository artifacts and feature-branch PRs only |
-| Builder | Implement one issue per branch/PR and run available local checks | Qwen must run locally on the owner's iPhone; final agent allocation and harness are pending owner decision | Local inference is separate from file, Git and test tools; unrestricted device access is not assumed |
+| Builder | Implement one issue per branch/PR and run available local checks | Pending owner selection; if Qwen is assigned to this role, its inference runtime must be on the owner's iPhone | Local inference is separate from file, Git and test tools; unrestricted device access is not assumed |
 | QA | Independently verify acceptance criteria and prepare a test report | Pending owner selection | Separate session from builder; consumes CI evidence and app artifacts |
 
 The reviewer and QA must not grade their own work. The owner may choose different model families for these roles, but role separation and independent evidence remain mandatory.
