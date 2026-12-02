@@ -13,6 +13,10 @@ A governed chain of AI agents that designs, builds, tests and prepares **Android
 - Qwen must run locally on the owner's iPhone. Its execution adapter for project files, Git and tests is a separate, not-yet-selected component — see [docs/agents.md](docs/agents.md).
 - Every app the factory builds lives in **its own repository**. This repository is the factory, not the apps.
 
+## Architecture baseline
+
+The owner-selected target architecture is consolidated in [Architecture Blueprint v1.0](docs/architecture/blueprint-v1.0.md). It defines the Control, Execution and Evolution planes, agent and task boundaries, security controls, memory/Genome lifecycle, recovery, provenance, resource governance and the Core + Pilot implementation boundary. It is a target design, not proof that those capabilities are implemented or activated.
+
 ## Pipeline at a glance
 
 | # | Actor | Output | Gate |
@@ -31,7 +35,7 @@ Agents communicate through repository artifacts (PRD, ADR, issues, PRs, test rep
 
 ```text
 AGENTS.md                 rules every agent must follow in this repo and in app repos
-docs/                     pipeline, agent assignment, technology selection, pilot success criteria
+docs/                     pipeline, architecture, agent assignment, technology selection, pilot success criteria
 templates/                PRD, ADR, issue, test report, release manifest templates copied into each app repo
 .github/                  issue and PR templates (no workflows)
 playbook/                 learned + seeded guidance read by agents (governed, versioned)
