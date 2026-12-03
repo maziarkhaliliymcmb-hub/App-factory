@@ -79,6 +79,30 @@ def test_handler_failure_uses_task_engine_retry(factory):
         assert "expected test failure" not in task.error
 
 
+def test_heartbeat_renews_lease_during_long_handler(factory):
+    task_id = enqueue(factory)
+
+    def slow_handler(_payload, _context):
+        time.sleep(6)
+        return {"finished_after_initial_lease": True}
+
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": slow_handler},
+        WorkerRuntimeConfig(
+            enabled=True,
+            lease_seconds=5,
+            heartbeat_interval_seconds=1,
+        ),
+    )
+    assert runtime.run_once("heartbeat-test-worker") is True
+
+    with factory() as db:
+        task = db.get(Task, task_id)
+        assert task.status == "completed"
+        assert task.result == {"finished_after_initial_lease": True}
+
+
 def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
     task_id = enqueue(factory)
     started = threading.Event()
