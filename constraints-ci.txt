@@ -1,0 +1,20 @@
+# CI dependency snapshot captured from the passing Python 3.12.16 environment.
+# Refresh deliberately, review the complete resolver diff, then run the full CI matrix.
+alembic==1.20.1
+attrs==26.1.0
+iniconfig==2.3.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+Mako==1.4.3
+MarkupSafe==3.0.4
+packaging==26.4
+pluggy==1.7.0
+psycopg==3.3.9
+psycopg-binary==3.3.9
+Pygments==2.21.0
+pytest==8.4.2
+PyYAML==6.0.4
+referencing==0.37.0
+rpds-py==2026.9.1
+SQLAlchemy==2.1.9
+typing-extensions==4.16.0
