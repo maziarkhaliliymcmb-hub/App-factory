@@ -117,7 +117,9 @@ def recover_expired_tasks(db: Session, *, now: datetime | None = None, limit: in
     ).all()
     for task in expired:
         old_generation = task.lease_generation
-        task.status = "queued" if task.attempts < task.max_attempts else "failed"
+        task.status = "cancelled" if task.cancel_requested_at else ("queued" if task.attempts < task.max_attempts else "failed")
+        if task.status == "cancelled":
+            task.cancelled_at = current
         task.available_at = current
         task.error = task.error or "worker lease expired"
         task.claimed_by = None
@@ -199,10 +201,13 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
     current = utc_now(now)
     values: dict = {"claimed_by": None, "lease_token_hash": None,
                     "lease_expires_at": None, "heartbeat_at": None, "updated_at": current}
-    if error:
-        task = db.get(Task, task_id)
-        if task is None:
-            raise ValueError("task not found")
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if task is None:
+        raise ValueError("task not found")
+    if task.cancel_requested_at is not None:
+        values.update(status="cancelled", cancelled_at=current, error=None)
+        outcome = "cancelled"
+    elif error:
         delay = calculate_retry_delay(task.attempts) if retry_delay_seconds is None else max(0.0, min(float(retry_delay_seconds), 86400.0))
         values.update(status="queued" if task.attempts < task.max_attempts else "failed",
                       error=error[:4000], available_at=current + timedelta(seconds=delay))
@@ -223,3 +228,33 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
            details={"lease_generation": lease_generation, "outcome": outcome})
     db.flush()
     return outcome
+
+
+
+def cancel_task(db: Session, task_id: str, *, actor_id: str, now: datetime | None = None) -> str:
+    """Request durable cancellation; queued tasks cancel immediately, running tasks cooperatively."""
+    if not actor_id or len(actor_id) > 160:
+        raise ValueError("actor_id must contain 1..160 characters")
+    current = utc_now(now)
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if task is None:
+        raise ValueError("task not found")
+    if task.status in {"completed", "failed", "cancelled"}:
+        return task.status
+    if task.status == "queued":
+        task.status = "cancelled"
+        task.cancelled_at = current
+        task.error = None
+    elif task.status == "running":
+        task.cancel_requested_at = task.cancel_requested_at or current
+    task.updated_at = current
+    _audit(db, actor_id=actor_id, action="task.cancel.request", task=task,
+           details={"status": task.status, "cooperative": task.status == "running"})
+    db.flush()
+    return "cancel_requested" if task.status == "running" else task.status
+
+
+def task_cancellation_requested(db: Session, task_id: str) -> bool:
+    """Read the durable cancellation flag for a currently leased task."""
+    task = db.get(Task, task_id)
+    return bool(task and task.status == "running" and task.cancel_requested_at is not None)
