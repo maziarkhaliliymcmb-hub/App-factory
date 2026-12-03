@@ -1,0 +1,61 @@
+{
+  "experience_id": "EXP-AF-3F9A0C1B7D2E4A6B8C0D1E2F",
+  "source_type": "app_factory_stage",
+  "source_id": "task_01JF8K2M4N6P8Q0R2S4T6V8W0X",
+  "genome_version": "M36-v1",
+  "features": {
+    "project_digest": "A1B2C3D4E5F60718293A4B5C",
+    "app_category": "ecommerce",
+    "platform_targets": [
+      "android",
+      "ios"
+    ],
+    "stack": {
+      "framework": "flutter",
+      "backend": "supabase",
+      "state_management": "riverpod"
+    },
+    "stage": "IMPLEMENT_FEATURE",
+    "agent_role": "builder",
+    "model_family": "qwen_local",
+    "prompt_version": "builder@1.0.0",
+    "playbook_version": "0.1.0",
+    "playbook_entries_used": [],
+    "issue_size": "m"
+  },
+  "prediction": {
+    "expected_success": true,
+    "expected_review_rounds": 1
+  },
+  "observed_outcome": {
+    "status": "completed",
+    "review_rounds": 2,
+    "ci": {
+      "runs": 3,
+      "failed_runs": 1,
+      "failure_categories": [
+        "test_failure"
+      ]
+    },
+    "qa_findings": [
+      {
+        "category": "state_management",
+        "severity": "major",
+        "platform": "both"
+      }
+    ],
+    "human_escalation": false
+  },
+  "metrics": {
+    "success_ratio": 0.67,
+    "duration_seconds": 1840,
+    "tokens_total": 182000,
+    "cost_usd": null
+  },
+  "evidence_refs": [
+    "cie:worker-task:task_01JF8K2M4N6P8Q0R2S4T6V8W0X",
+    "cie:run:run_0042"
+  ],
+  "quality_score": 0.67,
+  "data_classification": "operational_internal"
+}

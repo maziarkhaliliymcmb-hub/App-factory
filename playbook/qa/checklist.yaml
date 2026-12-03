@@ -1,0 +1,82 @@
+# Base QA checklist (seeded). Learned checks are appended through the governed loop.
+# platform: android | ios | both
+
+- id: PB-QA-0001
+  status: proposed
+  origin: seeded
+  platform: both
+  check: App launches and reaches the first screen without crash on every target emulator profile.
+  how: End-to-end smoke test on minimum and latest supported OS versions.
+  decision_ref: null
+
+- id: PB-QA-0002
+  status: proposed
+  origin: seeded
+  platform: both
+  check: Every runtime permission has a handled denial path.
+  how: UI test denies each requested permission once; app shows a recovery path without crashing.
+  decision_ref: null
+
+- id: PB-QA-0003
+  status: proposed
+  origin: seeded
+  platform: both
+  check: Offline and slow-network behaviour is defined for every network-dependent screen.
+  how: Run end-to-end with network disabled and throttled; error/empty states appear, no infinite spinners.
+  decision_ref: null
+
+- id: PB-QA-0004
+  status: proposed
+  origin: seeded
+  platform: both
+  check: State survives configuration change and backgrounding (rotation, app switch, process death on Android).
+  how: UI test rotates and backgrounds on key screens; Android "Don't keep activities" run.
+  decision_ref: null
+
+- id: PB-QA-0005
+  status: proposed
+  origin: seeded
+  platform: both
+  check: Accessibility basics — labels on interactive elements, dynamic text size, contrast.
+  how: Accessibility scanner (Android) / Accessibility Inspector audit (iOS); largest font size run.
+  decision_ref: null
+
+- id: PB-QA-0006
+  status: proposed
+  origin: seeded
+  platform: both
+  check: No secrets or privileged keys in the repository or build artifacts (PB-AVD-0002).
+  how: Secret scanner on repo history and on unpacked APK/IPA.
+  decision_ref: null
+
+- id: PB-QA-0007
+  status: proposed
+  origin: seeded
+  platform: both
+  check: Dependencies have no known critical vulnerabilities and acceptable licenses.
+  how: Dependency audit tool for the chosen stack; list in RELEASE_MANIFEST.md.
+  decision_ref: null
+
+- id: PB-QA-0008
+  status: proposed
+  origin: seeded
+  platform: both
+  check: Cold start time meets the PRD target.
+  how: Measure on the reference emulator profile; report median of 5 runs.
+  decision_ref: null
+
+- id: PB-QA-0009
+  status: proposed
+  origin: seeded
+  platform: android
+  check: Release build has minification/obfuscation configured and still passes end-to-end tests.
+  how: Run end-to-end suite against the release variant.
+  decision_ref: null
+
+- id: PB-QA-0010
+  status: proposed
+  origin: seeded
+  platform: ios
+  check: Privacy usage descriptions exist for every protected resource and a privacy manifest is present when required.
+  how: Inspect Info.plist and PrivacyInfo.xcprivacy against used APIs.
+  decision_ref: null

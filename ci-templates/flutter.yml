@@ -1,0 +1,65 @@
+# TEMPLATE — inactive. Owner copies to .github/workflows/ in an app repo.
+name: flutter-ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_ios:
+        description: "Also build iOS (uses macOS minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-test-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # flutter-version: "3.x.x"   # EDIT: pin the version from the ADR
+
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: flutter analyze
+      - run: flutter test --coverage
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - name: Upload reports and APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-android
+          path: |
+            coverage/lcov.info
+            build/app/outputs/flutter-apk/*.apk
+
+  ios-build:
+    if: ${{ inputs.run_ios }}
+    runs-on: macos-latest     # macOS minutes: owner opts in per run
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter test
+      - name: Build iOS (no signing)
+        run: flutter build ios --debug --no-codesign
