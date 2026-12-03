@@ -91,7 +91,6 @@ def test_retry_is_bounded_and_attempt_exhaustion_is_terminal(factory):
 
 
 def test_audit_failure_rolls_back_task_mutation(factory):
-    engine = factory.kw["bind"]
     def fail_audit(_mapper, _connection, _target):
         raise RuntimeError("simulated audit storage failure")
     event.listen(AuditEvent, "before_insert", fail_audit)
@@ -112,7 +111,6 @@ def test_task_type_filter_and_no_import_side_effect(factory):
     with factory.begin() as db:
         lease = claim_next_task(db, "worker", task_type="requested")
         assert lease.task_id == expected.id
-
 
 
 def test_naive_datetime_inputs_are_normalized_to_utc():
@@ -166,7 +164,7 @@ def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, mo
         task = enqueue_task(db, task_type="unit", payload={}, max_attempts=2, available_at=start)
         task_id = task.id
     with factory.begin() as db:
-        first = claim_next_task(db, "worker-1", lease_seconds=5, now=start)
+        claim_next_task(db, "worker-1", lease_seconds=5, now=start)
     with factory.begin() as db:
         assert recover_expired_tasks(db, now=start + timedelta(seconds=6)) == 1
     with factory() as db:
@@ -175,7 +173,7 @@ def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, mo
         assert utc_now(task.available_at) == start + timedelta(seconds=13)
         assert db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id)) is None
     with factory.begin() as db:
-        second = claim_next_task(db, "worker-2", lease_seconds=5, now=start + timedelta(seconds=14))
+        claim_next_task(db, "worker-2", lease_seconds=5, now=start + timedelta(seconds=14))
     with factory.begin() as db:
         assert recover_expired_tasks(db, now=start + timedelta(seconds=20)) == 1
     with factory() as db:
@@ -183,3 +181,45 @@ def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, mo
         letter = db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id))
         assert task.status == "failed"
         assert letter is not None and letter.failure_code == "LEASE_EXPIRED"
+
+
+@pytest.mark.parametrize("bad_value", [
+    float("nan"), float("inf"), float("-inf"),
+    {1: "non-string key"}, {"nested": {False: "non-string key"}},
+    {"tuple": (1, 2)}, {"set": {1, 2}}, {"bytes": b"not-json"},
+    {"object": object()},
+])
+def test_enqueue_rejects_values_outside_strict_json(factory, bad_value):
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="strict JSON|non-finite|non-string|non-JSON"):
+            enqueue_task(db, task_type="strict-json", payload={"value": bad_value})
+    with factory() as db:
+        assert db.scalar(select(Task)) is None
+
+
+def test_enqueue_rejects_circular_payload(factory):
+    payload = {}
+    payload["self"] = payload
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="circular reference"):
+            enqueue_task(db, task_type="strict-json", payload=payload)
+    with factory() as db:
+        assert db.scalar(select(Task)) is None
+
+
+def test_finish_rejects_invalid_result_before_task_state_mutation(factory):
+    with factory.begin() as db:
+        task = enqueue_task(db, task_type="strict-json", payload={})
+        task_id = task.id
+    with factory.begin() as db:
+        lease = claim_next_task(db, "strict-json-worker")
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="non-finite"):
+            finish_task(db, task_id, worker_id=lease.worker_id,
+                        lease_token=lease.lease_token,
+                        lease_generation=lease.lease_generation,
+                        result={"nested": [1, float("nan")]})
+    with factory() as db:
+        stored = db.get(Task, task_id)
+        assert stored.status == "running"
+        assert stored.lease_generation == lease.lease_generation
