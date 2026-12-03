@@ -269,7 +269,8 @@ class WorkerRuntime:
         except Exception as exc:
             failure = exc
             if not isinstance(exc, TaskCancelled):
-                logger.exception("task handler failed task_id=%s worker_id=%s", lease.task_id, worker_id)
+                logger.error("task handler failed task_id=%s worker_id=%s error_type=%s",
+                             lease.task_id, worker_id, type(exc).__name__)
         finally:
             # Stop and join heartbeat before finalization to avoid racing a
             # heartbeat UPDATE against completion/failure of the same lease.
@@ -284,9 +285,10 @@ class WorkerRuntime:
         if context.lease_lost:
             logger.warning("task result discarded after lease loss task_id=%s", lease.task_id)
         elif isinstance(failure, TaskCancelled):
-            self._record_failure(lease, context, str(failure) or "task cancelled", immediate=True)
+            self._record_failure(lease, context, "TaskCancelled: cooperative cancellation requested", immediate=True)
         elif failure is not None:
-            message = f"{type(failure).__name__}: {failure}"[:4000]
+            # Exception messages may contain credentials or request data.
+            message = f"{type(failure).__name__}: handler raised an exception"
             self._record_failure(lease, context, message, immediate=False)
         else:
             try:
@@ -299,9 +301,10 @@ class WorkerRuntime:
                         lease_generation=lease.lease_generation,
                         result=result or {},
                     )
-            except Exception:
+            except Exception as exc:
                 # A lost/fenced lease must never be reported as successful.
-                logger.exception("task completion was not committed task_id=%s", lease.task_id)
+                logger.error("task completion was not committed task_id=%s error_type=%s",
+                             lease.task_id, type(exc).__name__)
 
         return True
 
