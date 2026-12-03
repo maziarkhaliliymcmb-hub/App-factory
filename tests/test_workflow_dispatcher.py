@@ -344,3 +344,19 @@ def test_cancel_rejects_foreign_task_link_without_cancelling_foreign_task(factor
     with factory() as db:
         assert db.get(Task, task_id).status == "queued"
         assert db.get(WorkflowRun, run_id).status == "running"
+
+
+def test_dispatch_requires_task_type_to_be_registered_by_current_runtime(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {}}]
+    run_id, _ = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="not registered by this runtime"):
+            dispatch_ready(
+                db, run_id, registered_task_types={"test"}, actor_id="dispatcher"
+            )
+    with factory() as db:
+        assert db.query(Task).filter(Task.run_id == run_id).count() == 0
+        node = db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.workflow_run_id == run_id
+        ))
+        assert node.status == "pending"
