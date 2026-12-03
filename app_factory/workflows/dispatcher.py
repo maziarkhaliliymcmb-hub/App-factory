@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app_factory.persistence.models import (
-    AuditEvent, Task, WorkflowDefinition, WorkflowNodeRun, WorkflowRun,
+    AuditEvent, WorkflowDefinition, WorkflowNodeRun, WorkflowRun,
 )
 from app_factory.task_engine import cancel_task, enqueue_task, utc_now
 from app_factory.workflows.dag import ValidatedDAG
