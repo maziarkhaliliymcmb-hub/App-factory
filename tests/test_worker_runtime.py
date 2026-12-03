@@ -49,10 +49,11 @@ def test_run_once_executes_only_registered_handler_and_completes(factory):
         factory,
         {"echo": lambda payload, context: {"echo": payload, "task_id": context.task_id}},
         WorkerRuntimeConfig(enabled=True, heartbeat_interval_seconds=1, lease_seconds=10),
+        worker_credentials={"test-worker": "test-worker-secret-001"},
     )
 
     assert runtime.is_running is False
-    assert runtime.run_once("test-worker") is True
+    assert runtime.run_once("test-worker", credential="test-worker-secret-001") is True
     assert runtime.is_running is False
     with factory() as db:
         task = db.get(Task, task_id)
