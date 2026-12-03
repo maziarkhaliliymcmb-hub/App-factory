@@ -8,7 +8,7 @@ The runtime is an explicit-start consumer of the App Factory Durable Task Engine
 
 ## Implemented
 
-- Explicit `start()` and `stop()`; no import-time thread, database, network, scheduler, or service startup.
+- Explicit opt-in is required: `WorkerRuntimeConfig.enabled` defaults to `False`; both `start()` and `run_once()` reject execution unless the owner/configuration explicitly enables it. No import-time thread, database, network, scheduler, or service startup.
 - Bounded in-process concurrency using a configurable number of worker threads (1–32).
 - Polling only task types with registered handlers; arbitrary payload code and shell execution are not supported.
 - Independent database sessions/transactions for claim, heartbeat, and completion.
@@ -16,7 +16,7 @@ The runtime is an explicit-start consumer of the App Factory Durable Task Engine
 - Existing lease token and fencing generation are passed unchanged to heartbeat/completion.
 - Graceful shutdown stops new claims and drains in-flight handlers while heartbeats continue.
 - Non-graceful shutdown requests cooperative cancellation. If a handler ignores cancellation, Python cannot safely force-kill its thread; stop returns false if the worker remains alive after the configured wait.
-- Handler exceptions are reported through the existing Task Engine failure/retry path. Cooperative cancellation requeues immediately when attempts remain.
+- Handler exceptions are reported through the existing Task Engine failure/retry path without persisting raw exception messages or logging payload/credential-bearing exception text. Cooperative cancellation requeues immediately when attempts remain.
 - Synchronous `run_once()` is available for controlled tests/manual operation and cannot be mixed with a started pool.
 
 ## Handler contract
