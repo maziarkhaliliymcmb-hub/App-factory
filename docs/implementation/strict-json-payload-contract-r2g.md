@@ -1,6 +1,6 @@
 # R2-G — Strict JSON Payload Contract
 
-**Status:** Implemented and exact-head CI validated in PR #11 (Unit: 102 passed; PostgreSQL concurrency: 7 passed). No merge or runtime activation.
+**Status:** Implemented and exact-head CI validated in PR #11 (Unit: 106 passed; PostgreSQL concurrency: 7 passed). No merge or runtime activation.
 
 ## Objective
 
@@ -32,11 +32,18 @@ No coercion or schema migration is performed. Previously accepted Python-only va
 ## Validation
 
 The feature tests cover:
-- Non-finite floats, nested non-string keys, tuples, sets, bytes, custom objects, and circular references.
+- Non-finite floats, nested non-string keys, tuples, sets, bytes, custom objects, circular references, and NUL strings/keys.
 - Rejection before Task persistence and before completion state mutation.
 - Inbox and Outbox nested payload rejection before records are persisted.
-- Message Envelope rejection before publication.
+- Message Envelope rejection before publication, including PostgreSQL-incompatible NUL strings.
 - Existing Task Engine, Worker Runtime, Message Broker, Inbox/Outbox, DAG, migration, repository-contract, and PostgreSQL concurrency suites.
+
+## Exact-head CI evidence
+
+- Final head: `82cc8b4f1baa2b5376e3c98a83d344c0d5d92eab`.
+- Push run [47056363881](https://github.com/maziarkhaliliymcmb-hub/App-factory/actions/runs/47056363881): PASS; Unit 106 passed and PostgreSQL concurrency 7 passed.
+- Pull Request run [47056372142](https://github.com/maziarkhaliliymcmb-hub/App-factory/actions/runs/47056372142): PASS; Unit 106 passed and PostgreSQL concurrency 7 passed.
+- SQLite migration, repository contract validation, and PostgreSQL 16 migration upgrade passed.
 
 ## Safety boundary
 
