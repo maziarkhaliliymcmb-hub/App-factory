@@ -9,7 +9,7 @@ Checks:
   4. playbook/VERSION is semver.
   5. The experience-record example validates against the schema
      (requires the development dependencies in requirements-dev.txt).
-  6. No CI workflow files exist under .github/workflows (templates only).
+  6. The sole test workflow matches the explicit trigger, action and command allowlist.
 
 Usage: python3 scripts/validate.py    (exit code 0 = ok, 1 = errors)
 Requires PyYAML and jsonschema from requirements-dev.txt.
@@ -232,14 +232,77 @@ def check_ci_templates() -> None:
             err(f"{path.relative_to(ROOT)}: expected a workflow mapping with jobs")
 
 def check_no_unapproved_workflows() -> None:
+    """Allow only the narrowly-scoped, read-only test workflow."""
     wf = ROOT / ".github" / "workflows"
     if not wf.exists():
         return
     allowed = {"app-factory-runtime.yml"}
-    active = {path.name for path in wf.iterdir() if path.is_file() and path.suffix in {".yml", ".yaml"}}
-    unexpected = sorted(active - allowed)
+    active_paths = sorted(
+        path for path in wf.iterdir()
+        if path.is_file() and path.suffix in {".yml", ".yaml"}
+    )
+    unexpected = sorted(path.name for path in active_paths if path.name not in allowed)
     if unexpected:
         err(f".github/workflows: unapproved active workflow(s): {', '.join(unexpected)}")
+    target = wf / "app-factory-runtime.yml"
+    if not target.is_file():
+        return
+    if yaml is None:
+        err(".github/workflows: PyYAML is required to inspect active workflow contents")
+        return
+    try:
+        # BaseLoader keeps the on key as a string instead of YAML 1.1 boolean True.
+        workflow = yaml.load(target.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    except Exception as exc:
+        err(f".github/workflows/app-factory-runtime.yml: invalid YAML ({exc})")
+        return
+    if not isinstance(workflow, dict):
+        err(".github/workflows/app-factory-runtime.yml: workflow must be a mapping")
+        return
+    if workflow.get("name") != "App Factory Runtime":
+        err(".github/workflows/app-factory-runtime.yml: unexpected workflow name")
+    if workflow.get("permissions") != {"contents": "read"}:
+        err(".github/workflows/app-factory-runtime.yml: permissions must be exactly contents: read")
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict) or set(triggers) != {"push", "pull_request"}:
+        err(".github/workflows/app-factory-runtime.yml: only push and pull_request triggers are allowed")
+    jobs = workflow.get("jobs")
+    expected_jobs = {"unit", "postgres-concurrency"}
+    if not isinstance(jobs, dict) or set(jobs) != expected_jobs:
+        err(".github/workflows/app-factory-runtime.yml: expected only unit and postgres-concurrency jobs")
+        return
+
+    allowed_actions = {"actions/checkout@v4", "actions/setup-python@v5"}
+    allowed_commands = {
+        "python -m pip install -r requirements-dev.txt -c constraints-ci.txt",
+        "alembic upgrade head",
+        "python scripts/validate.py",
+        "python -m pytest -q tests/test_task_engine.py tests/test_worker_runtime.py tests/test_message_broker.py tests/test_inbox_outbox_cancellation.py tests/test_dag_definition.py tests/test_workflow_dispatcher.py tests/test_validate.py",
+        "python -m pytest -q tests/test_postgres_concurrency.py",
+    }
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict) or job.get("runs-on") != "ubuntu-latest":
+            err(f".github/workflows/app-factory-runtime.yml: {job_name} must run on ubuntu-latest")
+            continue
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            err(f".github/workflows/app-factory-runtime.yml: {job_name} has no steps")
+            continue
+        for index, step in enumerate(steps):
+            where = f".github/workflows/app-factory-runtime.yml: {job_name} step {index + 1}"
+            if not isinstance(step, dict):
+                err(f"{where} must be a mapping")
+                continue
+            if "uses" in step and step["uses"] not in allowed_actions:
+                err(f"{where} uses an action outside the allowlist")
+            if "run" in step and step["run"] not in allowed_commands:
+                err(f"{where} runs a command outside the allowlist")
+            if "uses" not in step and "run" not in step:
+                err(f"{where} must declare an allowlisted action or command")
+    services = jobs["postgres-concurrency"].get("services", {})
+    postgres = services.get("postgres", {}) if isinstance(services, dict) else {}
+    if not isinstance(postgres, dict) or postgres.get("image") != "postgres:16":
+        err(".github/workflows/app-factory-runtime.yml: postgres-concurrency must use only the postgres:16 service")
 
 
 def main() -> int:
