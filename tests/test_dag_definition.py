@@ -105,7 +105,7 @@ def test_non_object_payload_and_non_json_payload_are_rejected(definition):
     with pytest.raises(ValueError, match="JSON object"):
         validate(definition)
     definition["nodes"][0]["payload"] = {"not_json": object()}
-    with pytest.raises(ValueError, match="non-JSON"):
+    with pytest.raises(ValueError, match="strict JSON"):
         validate(definition)
 
 
