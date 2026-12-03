@@ -1,0 +1,324 @@
+"""Explicit-start, bounded-concurrency worker runtime for App Factory tasks.
+
+Importing this module never starts threads, opens a database connection, or
+executes task payloads. Only registered handlers can run; payloads are data.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy.orm import sessionmaker
+
+from app_factory.task_engine import (
+    TaskLease,
+    claim_next_task,
+    finish_task,
+    heartbeat_task,
+)
+
+logger = logging.getLogger(__name__)
+
+TaskHandler = Callable[[dict[str, Any], "TaskContext"], dict[str, Any] | None]
+
+
+class TaskCancelled(Exception):
+    """Raised by a handler when it cooperatively observes cancellation."""
+
+
+@dataclass(frozen=True)
+class WorkerRuntimeConfig:
+    worker_name: str = "app-factory-worker"
+    poll_interval_seconds: float = 1.0
+    lease_seconds: int = 60
+    heartbeat_interval_seconds: float = 15.0
+    max_concurrency: int = 1
+    shutdown_timeout_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        if not self.worker_name or len(self.worker_name) > 140:
+            raise ValueError("worker_name must contain 1..140 characters")
+        if self.poll_interval_seconds <= 0:
+            raise ValueError("poll_interval_seconds must be > 0")
+        if not 5 <= self.lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be between 5 and 3600")
+        if not 0 < self.heartbeat_interval_seconds < self.lease_seconds / 2:
+            raise ValueError("heartbeat_interval_seconds must be > 0 and less than half the lease")
+        if not 1 <= self.max_concurrency <= 32:
+            raise ValueError("max_concurrency must be between 1 and 32")
+        if self.shutdown_timeout_seconds <= 0:
+            raise ValueError("shutdown_timeout_seconds must be > 0")
+
+
+@dataclass
+class TaskContext:
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _lease_lost_event: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    @property
+    def cancellation_requested(self) -> bool:
+        return self._cancel_event.is_set()
+
+    @property
+    def lease_lost(self) -> bool:
+        return self._lease_lost_event.is_set()
+
+    def wait_for_cancellation(self, timeout: float | None = None) -> bool:
+        """Wait for cooperative cancellation; returns True when requested."""
+        return self._cancel_event.wait(timeout)
+
+    def raise_if_cancelled(self) -> None:
+        if self.lease_lost:
+            raise TaskCancelled("worker lease was lost; task result cannot be committed")
+        if self.cancellation_requested:
+            raise TaskCancelled("task execution was cancelled by worker shutdown")
+
+
+class WorkerRuntime:
+    """A manually started pool of polling workers backed by the durable Task Engine.
+
+    Handlers must be idempotent with respect to external side effects because
+    task delivery is at-least-once. Each worker uses a separate DB session for
+    claim, heartbeat, and completion. No arbitrary code or shell command is
+    loaded from a task payload.
+    """
+
+    def __init__(
+        self,
+        session_factory: sessionmaker,
+        handlers: Mapping[str, TaskHandler],
+        config: WorkerRuntimeConfig | None = None,
+    ) -> None:
+        if not handlers:
+            raise ValueError("at least one explicitly registered task handler is required")
+        normalized: dict[str, TaskHandler] = {}
+        for task_type, handler in handlers.items():
+            if not isinstance(task_type, str) or not 1 <= len(task_type) <= 100:
+                raise ValueError("handler task types must contain 1..100 characters")
+            if not callable(handler):
+                raise TypeError(f"handler for {task_type!r} must be callable")
+            normalized[task_type] = handler
+
+        self._session_factory = session_factory
+        self._handlers = normalized
+        self.config = config or WorkerRuntimeConfig()
+        self._stop_event = threading.Event()
+        self._lock = threading.RLock()
+        self._threads: list[threading.Thread] = []
+        self._active: dict[str, TaskContext] = {}
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return any(thread.is_alive() for thread in self._threads)
+
+    @property
+    def active_task_ids(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._active)
+
+    def start(self) -> None:
+        """Start polling threads. This is the only operation that starts workers."""
+        with self._lock:
+            if any(thread.is_alive() for thread in self._threads):
+                raise RuntimeError("worker runtime is already running")
+            self._stop_event.clear()
+            self._threads = []
+            for index in range(self.config.max_concurrency):
+                worker_id = f"{self.config.worker_name}-{index + 1}"
+                thread = threading.Thread(
+                    target=self._worker_loop,
+                    args=(worker_id,),
+                    name=worker_id,
+                    daemon=False,
+                )
+                self._threads.append(thread)
+                thread.start()
+
+    def stop(self, *, graceful: bool = True, timeout: float | None = None) -> bool:
+        """Stop claiming work and drain in-flight tasks, or request cancellation.
+
+        A graceful stop lets current handlers finish while heartbeats continue.
+        If the drain timeout expires, cancellation is requested cooperatively.
+        Python threads are never force-killed. False means a handler is still
+        running and the caller must not assume shutdown completed.
+        """
+        wait_seconds = timeout if timeout is not None else self.config.shutdown_timeout_seconds
+        if wait_seconds <= 0:
+            raise ValueError("timeout must be > 0")
+
+        with self._lock:
+            threads = tuple(self._threads)
+            if not threads:
+                return True
+            self._stop_event.set()
+            if not graceful:
+                for context in self._active.values():
+                    context._cancel_event.set()
+
+        deadline = time.monotonic() + wait_seconds
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+
+        alive = [thread for thread in threads if thread.is_alive()]
+        if alive and graceful:
+            with self._lock:
+                for context in self._active.values():
+                    context._cancel_event.set()
+            cancel_deadline = time.monotonic() + wait_seconds
+            for thread in alive:
+                thread.join(max(0.0, cancel_deadline - time.monotonic()))
+
+        return not any(thread.is_alive() for thread in threads)
+
+    def run_once(self, worker_id: str | None = None) -> bool:
+        """Claim and execute at most one task synchronously (manual/test mode)."""
+        if self.is_running:
+            raise RuntimeError("run_once cannot be mixed with a started worker pool")
+        return self._run_once(worker_id or f"{self.config.worker_name}-manual")
+
+    def _worker_loop(self, worker_id: str) -> None:
+        logger.info("worker started worker_id=%s", worker_id)
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    claimed = self._run_once(worker_id)
+                except Exception:
+                    logger.exception("worker iteration failed worker_id=%s", worker_id)
+                    claimed = False
+                if not claimed:
+                    self._stop_event.wait(self.config.poll_interval_seconds)
+        finally:
+            logger.info("worker stopped worker_id=%s", worker_id)
+
+    def _run_once(self, worker_id: str) -> bool:
+        lease: TaskLease | None = None
+        handler: TaskHandler | None = None
+
+        # Only task types with explicitly registered handlers are claimable.
+        for task_type, candidate in self._handlers.items():
+            with self._session_factory.begin() as db:
+                lease = claim_next_task(
+                    db,
+                    worker_id,
+                    lease_seconds=self.config.lease_seconds,
+                    task_type=task_type,
+                )
+            if lease is not None:
+                handler = candidate
+                break
+
+        if lease is None or handler is None:
+            return False
+
+        context = TaskContext(
+            task_id=lease.task_id,
+            worker_id=worker_id,
+            lease_generation=lease.lease_generation,
+        )
+        with self._lock:
+            self._active[lease.task_id] = context
+
+        heartbeat_stop = threading.Event()
+        heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop,
+            args=(lease, context, heartbeat_stop),
+            name=f"heartbeat-{lease.task_id}",
+            daemon=True,
+        )
+        heartbeat_thread.start()
+
+        try:
+            result = handler(lease.payload, context)
+            context.raise_if_cancelled()
+            if result is None:
+                result = {}
+            if not isinstance(result, dict):
+                raise TypeError("task handlers must return a dict or None")
+        except TaskCancelled as exc:
+            self._record_failure(lease, context, str(exc) or "task cancelled", immediate=True)
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"[:4000]
+            logger.exception("task handler failed task_id=%s worker_id=%s", lease.task_id, worker_id)
+            self._record_failure(lease, context, message, immediate=False)
+        else:
+            if not context.lease_lost:
+                try:
+                    with self._session_factory.begin() as db:
+                        finish_task(
+                            db,
+                            lease.task_id,
+                            worker_id=lease.worker_id,
+                            lease_token=lease.lease_token,
+                            lease_generation=lease.lease_generation,
+                            result=result,
+                        )
+                except Exception:
+                    # A lost/fenced lease must never be reported as successful.
+                    logger.exception("task completion was not committed task_id=%s", lease.task_id)
+        finally:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=self.config.heartbeat_interval_seconds + 1.0)
+            with self._lock:
+                self._active.pop(lease.task_id, None)
+
+        return True
+
+    def _heartbeat_loop(
+        self,
+        lease: TaskLease,
+        context: TaskContext,
+        stop_event: threading.Event,
+    ) -> None:
+        while not stop_event.wait(self.config.heartbeat_interval_seconds):
+            try:
+                with self._session_factory.begin() as db:
+                    renewed = heartbeat_task(
+                        db,
+                        lease.task_id,
+                        lease.worker_id,
+                        lease.lease_token,
+                        lease.lease_generation,
+                        lease_seconds=self.config.lease_seconds,
+                    )
+            except Exception:
+                logger.exception("heartbeat failed; abandoning task result task_id=%s", lease.task_id)
+                context._lease_lost_event.set()
+                context._cancel_event.set()
+                return
+            if not renewed:
+                logger.warning("lease rejected; fencing worker task_id=%s", lease.task_id)
+                context._lease_lost_event.set()
+                context._cancel_event.set()
+                return
+
+    def _record_failure(
+        self,
+        lease: TaskLease,
+        context: TaskContext,
+        message: str,
+        *,
+        immediate: bool,
+    ) -> None:
+        if context.lease_lost:
+            return
+        try:
+            with self._session_factory.begin() as db:
+                finish_task(
+                    db,
+                    lease.task_id,
+                    worker_id=lease.worker_id,
+                    lease_token=lease.lease_token,
+                    lease_generation=lease.lease_generation,
+                    error=message[:4000],
+                    retry_delay_seconds=0.0 if immediate else None,
+                )
+        except Exception:
+            logger.exception("task failure state could not be committed task_id=%s", lease.task_id)
