@@ -82,7 +82,10 @@ def test_handler_failure_uses_task_engine_retry(factory):
 def test_heartbeat_renews_lease_during_long_handler(factory):
     task_id = enqueue(factory)
 
-    def slow_handler(_payload, _context):
+    observed_context = []
+
+    def slow_handler(_payload, context):
+        observed_context.append(context)
         time.sleep(6)
         return {"finished_after_initial_lease": True}
 
@@ -96,6 +99,7 @@ def test_heartbeat_renews_lease_during_long_handler(factory):
         ),
     )
     assert runtime.run_once("heartbeat-test-worker") is True
+    assert observed_context[0].heartbeat_count >= 1
 
     with factory() as db:
         task = db.get(Task, task_id)
