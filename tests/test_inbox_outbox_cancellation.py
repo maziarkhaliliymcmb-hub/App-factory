@@ -197,7 +197,7 @@ def test_outbox_expired_lease_at_attempt_limit_becomes_terminal(factory):
     {"nested": {7: "non-string key"}},
     {"nested": (1, 2)},
     {"nested": {1, 2}},
-    {"nested": "\\x00"},
+    {"nested": "\x00"},
 ])
 def test_inbox_and_outbox_reject_non_strict_json_before_persisting(factory, bad_payload):
     with factory.begin() as db:
