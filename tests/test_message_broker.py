@@ -153,7 +153,7 @@ def test_claim_requires_message_type_before_any_task_mutation(factory):
     {"nested": (1, 2)},
     {"nested": {1, 2}},
     {"nested": b"bytes"},
-    {"nested": "\\x00"},
+    {"nested": "\x00"},
 ])
 def test_message_envelope_rejects_non_strict_json_payloads(bad_payload):
     with pytest.raises(ValueError):
