@@ -1,6 +1,6 @@
 # R1 — Task Engine and Worker Runtime Hardening
 
-Status: implementation branch; CI validation pending. No merge or runtime activation.
+Status: implementation branch; initial exact-head CI passed, followed by a process-control exception review fix requiring fresh CI. No merge or runtime activation.
 
 ## Scope
 
