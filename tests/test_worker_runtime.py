@@ -46,7 +46,7 @@ def test_run_once_executes_only_registered_handler_and_completes(factory):
     runtime = WorkerRuntime(
         factory,
         {"echo": lambda payload, context: {"echo": payload, "task_id": context.task_id}},
-        WorkerRuntimeConfig(heartbeat_interval_seconds=1, lease_seconds=10),
+        WorkerRuntimeConfig(enabled=True, heartbeat_interval_seconds=1, lease_seconds=10),
     )
 
     assert runtime.is_running is False
@@ -92,6 +92,7 @@ def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
         factory,
         {"echo": wait_for_cancel},
         WorkerRuntimeConfig(
+            enabled=True,
             poll_interval_seconds=0.02,
             lease_seconds=10,
             heartbeat_interval_seconds=1,
@@ -130,6 +131,7 @@ def test_graceful_stop_drains_inflight_task(factory):
         factory,
         {"echo": delayed},
         WorkerRuntimeConfig(
+            enabled=True,
             poll_interval_seconds=0.02,
             lease_seconds=10,
             heartbeat_interval_seconds=1,
@@ -152,6 +154,17 @@ def test_graceful_stop_drains_inflight_task(factory):
     with factory() as db:
         assert db.get(Task, task_id).status == "completed"
 
+
+def test_runtime_requires_explicit_enable_before_start_or_run_once(factory):
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": lambda _payload, _context: {}},
+        WorkerRuntimeConfig(),
+    )
+    with pytest.raises(RuntimeError, match="disabled by default"):
+        runtime.start()
+    with pytest.raises(RuntimeError, match="disabled by default"):
+        runtime.run_once()
 
 def test_runtime_requires_registered_handlers_and_valid_heartbeat(factory):
     with pytest.raises(ValueError, match="handler"):

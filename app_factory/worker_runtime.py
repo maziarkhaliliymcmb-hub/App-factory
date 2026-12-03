@@ -32,6 +32,7 @@ class TaskCancelled(Exception):
 
 @dataclass(frozen=True)
 class WorkerRuntimeConfig:
+    enabled: bool = False
     worker_name: str = "app-factory-worker"
     poll_interval_seconds: float = 1.0
     lease_seconds: int = 60
@@ -125,7 +126,9 @@ class WorkerRuntime:
             return tuple(self._active)
 
     def start(self) -> None:
-        """Start polling threads. This is the only operation that starts workers."""
+        """Start polling threads only after explicit configuration opt-in."""
+        if not self.config.enabled:
+            raise RuntimeError("worker runtime is disabled by default; set enabled=True explicitly")
         with self._lock:
             if any(thread.is_alive() for thread in self._threads):
                 raise RuntimeError("worker runtime is already running")
@@ -180,6 +183,8 @@ class WorkerRuntime:
 
     def run_once(self, worker_id: str | None = None) -> bool:
         """Claim and execute at most one task synchronously (manual/test mode)."""
+        if not self.config.enabled:
+            raise RuntimeError("worker runtime is disabled by default; set enabled=True explicitly")
         if self.is_running:
             raise RuntimeError("run_once cannot be mixed with a started worker pool")
         return self._run_once(worker_id or f"{self.config.worker_name}-manual")
@@ -242,6 +247,8 @@ class WorkerRuntime:
         )
         heartbeat_thread.start()
 
+        result: dict[str, Any] | None = None
+        failure: Exception | None = None
         try:
             result = handler(lease.payload, context)
             context.raise_if_cancelled()
@@ -249,36 +256,42 @@ class WorkerRuntime:
                 result = {}
             if not isinstance(result, dict):
                 raise TypeError("task handlers must return a dict or None")
-        except TaskCancelled as exc:
-            self._record_failure(lease, context, str(exc) or "task cancelled", immediate=True)
         except Exception as exc:
-            # Exception messages can contain credentials or request data; persist
-            # only the exception class and keep payloads/secrets out of logs.
-            message = f"{type(exc).__name__}: handler raised an exception"
-            logger.error("task handler failed task_id=%s worker_id=%s error_type=%s",
-                         lease.task_id, worker_id, type(exc).__name__)
-            self._record_failure(lease, context, message, immediate=False)
-        else:
-            if not context.lease_lost:
-                try:
-                    with self._session_factory.begin() as db:
-                        finish_task(
-                            db,
-                            lease.task_id,
-                            worker_id=lease.worker_id,
-                            lease_token=lease.lease_token,
-                            lease_generation=lease.lease_generation,
-                            result=result,
-                        )
-                except Exception as exc:
-                    # A lost/fenced lease must never be reported as successful.
-                    logger.error("task completion not committed task_id=%s error_type=%s",
-                                 lease.task_id, type(exc).__name__)
+            failure = exc
+            if not isinstance(exc, TaskCancelled):
+                logger.exception("task handler failed task_id=%s worker_id=%s", lease.task_id, worker_id)
         finally:
+            # Stop and join heartbeat before finalization to avoid racing a
+            # heartbeat UPDATE against completion/failure of the same lease.
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.config.heartbeat_interval_seconds + 1.0)
+            if heartbeat_thread.is_alive():
+                context._lease_lost_event.set()
+                context._cancel_event.set()
             with self._lock:
                 self._active.pop(lease.task_id, None)
+
+        if context.lease_lost:
+            logger.warning("task result discarded after lease loss task_id=%s", lease.task_id)
+        elif isinstance(failure, TaskCancelled):
+            self._record_failure(lease, context, str(failure) or "task cancelled", immediate=True)
+        elif failure is not None:
+            message = f"{type(failure).__name__}: {failure}"[:4000]
+            self._record_failure(lease, context, message, immediate=False)
+        else:
+            try:
+                with self._session_factory.begin() as db:
+                    finish_task(
+                        db,
+                        lease.task_id,
+                        worker_id=lease.worker_id,
+                        lease_token=lease.lease_token,
+                        lease_generation=lease.lease_generation,
+                        result=result or {},
+                    )
+            except Exception:
+                # A lost/fenced lease must never be reported as successful.
+                logger.exception("task completion was not committed task_id=%s", lease.task_id)
 
         return True
 
