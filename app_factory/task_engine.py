@@ -57,7 +57,7 @@ def validate_json_object(value: object, *, field: str = "payload") -> dict:
                 raise ValueError(f"{field} contains an invalid Unicode string at {path}") from exc
             # PostgreSQL jsonb rejects U+0000 even though Python's JSON encoder
             # can escape it. Reject it here for consistent SQLite/PostgreSQL behavior.
-            if "\\x00" in item:
+            if "\x00" in item:
                 raise ValueError(f"{field} contains a PostgreSQL-incompatible NUL character at {path}")
             return
         if item_type is list or item_type is dict:
