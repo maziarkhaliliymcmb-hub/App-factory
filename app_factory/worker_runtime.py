@@ -189,7 +189,7 @@ class WorkerRuntime:
         try:
             while not self._stop_event.is_set():
                 try:
-                    claimed = self._run_once(worker_id)
+                    claimed = self._run_once(worker_id, respect_stop=True)
                 except Exception as exc:
                     logger.error("worker iteration failed worker_id=%s error_type=%s",
                                  worker_id, type(exc).__name__)
@@ -199,17 +199,17 @@ class WorkerRuntime:
         finally:
             logger.info("worker stopped worker_id=%s", worker_id)
 
-    def _run_once(self, worker_id: str) -> bool:
+    def _run_once(self, worker_id: str, *, respect_stop: bool = False) -> bool:
         lease: TaskLease | None = None
         handler: TaskHandler | None = None
 
         # A stop request must prevent a new claim, including a stop racing this loop.
-        if self._stop_event.is_set():
+        if respect_stop and self._stop_event.is_set():
             return False
 
         # Only task types with explicitly registered handlers are claimable.
         for task_type, candidate in self._handlers.items():
-            if self._stop_event.is_set():
+            if respect_stop and self._stop_event.is_set():
                 return False
             with self._session_factory.begin() as db:
                 lease = claim_next_task(
