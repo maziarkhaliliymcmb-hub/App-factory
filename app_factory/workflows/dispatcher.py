@@ -6,6 +6,7 @@ start workers, schedulers, agents, providers, or external effects.
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime
 
 from sqlalchemy import select
@@ -43,6 +44,15 @@ def register_workflow_definition(
     """Persist a validated definition; an existing version cannot be mutated."""
     _validate_actor(created_by)
     spec = validated.definition
+    try:
+        encoded = json.dumps(
+            spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("workflow definition is not canonical JSON") from exc
+    if hashlib.sha256(encoded).hexdigest() != validated.definition_digest:
+        raise ValueError("validated workflow definition digest does not match its content")
     existing = db.scalar(select(WorkflowDefinition).where(
         WorkflowDefinition.workflow_type == spec["workflow_type"],
         WorkflowDefinition.definition_version == spec["definition_version"],
@@ -115,6 +125,8 @@ def create_workflow_run(
     if existing is not None:
         if existing.definition_digest != definition.definition_digest:
             raise ValueError("workflow run idempotency key is bound to a different definition digest")
+        if existing.max_concurrency != concurrency:
+            raise ValueError("workflow run idempotency key is bound to a different concurrency limit")
         return existing
 
     run = WorkflowRun(
@@ -217,7 +229,10 @@ def _refresh_run_state(db: Session, *, run: WorkflowRun,
     previous = run.status
     statuses = [node.status for node in nodes]
     if run.status == "cancel_requested":
-        if not any(status in _ACTIVE_NODE_STATES for status in statuses):
+        if statuses and all(status == "succeeded" for status in statuses):
+            run.status = "succeeded"
+            run.completed_at = now
+        elif not any(status in _ACTIVE_NODE_STATES for status in statuses):
             run.status = "cancelled"
             run.completed_at = now
     elif any(status in {"pending", "queued", "running"} for status in statuses):
@@ -330,24 +345,21 @@ def cancel_workflow_run(
         .order_by(WorkflowNodeRun.node_id.asc())
         .with_for_update()
     ).all()
-    tasks = {task.id: task for task in db.scalars(
-        select(Task).where(Task.id.in_([node.task_id for node in nodes if node.task_id]))
-    ).all()}
     for node in nodes:
         if node.status == "pending":
             node.status = "cancelled"
             node.updated_at = current
         elif node.task_id:
-            task = tasks.get(node.task_id)
-            if task is None:
-                raise RuntimeError(f"workflow node {node.node_id} references a missing Task")
-            if task.status in _ACTIVE_NODE_STATES:
-                outcome = cancel_task(db, task.id, actor_id=actor_id, now=current)
-                node.status = "cancelled" if outcome == "cancelled" else "running"
-                node.updated_at = current
-            elif task.status in _TERMINAL_TASK_TO_NODE:
-                node.status = _TERMINAL_TASK_TO_NODE[task.status]
-                node.updated_at = current
+            outcome = cancel_task(db, node.task_id, actor_id=actor_id, now=current)
+            if outcome in {"cancelled"}:
+                node.status = "cancelled"
+            elif outcome in {"cancel_requested", "running", "queued"}:
+                node.status = "running"
+            elif outcome in _TERMINAL_TASK_TO_NODE:
+                node.status = _TERMINAL_TASK_TO_NODE[outcome]
+            else:
+                raise RuntimeError(f"unsupported cancellation outcome {outcome!r}")
+            node.updated_at = current
 
     _refresh_run_state(db, run=run, nodes=nodes, actor_id=actor_id, now=current)
     run.updated_at = current
