@@ -62,6 +62,12 @@ class TaskContext:
     lease_generation: int
     _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _lease_lost_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _heartbeat_count: int = field(default=0, init=False, repr=False)
+
+    @property
+    def heartbeat_count(self) -> int:
+        """Number of successful lease renewals observed by this handler."""
+        return self._heartbeat_count
 
     @property
     def cancellation_requested(self) -> bool:
@@ -336,6 +342,7 @@ class WorkerRuntime:
                 context._lease_lost_event.set()
                 context._cancel_event.set()
                 return
+            context._heartbeat_count += 1
 
     def _record_failure(
         self,
