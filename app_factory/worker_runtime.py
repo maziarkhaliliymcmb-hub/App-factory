@@ -98,6 +98,9 @@ class TaskContext:
         return self._cancel_event.wait(timeout)
 
     def raise_if_cancelled(self) -> None:
+        if (self._deadline_monotonic is not None and time.monotonic() >= self._deadline_monotonic):
+            self._timeout_event.set()
+            self._cancel_event.set()
         if self._timeout_event.is_set():
             raise TaskTimedOut("task exceeded its configured execution deadline")
         if self.lease_lost:
@@ -226,7 +229,7 @@ class WorkerRuntime:
         if self.is_running:
             raise RuntimeError("run_once cannot be mixed with a started worker pool")
         resolved_id = worker_id or f"{self.config.worker_name}-manual"
-        supplied = credential or self._worker_credential_for(resolved_id)
+        supplied = credential if credential is not None else self._worker_credential_for(resolved_id)
         self._authenticate_worker(resolved_id, supplied)
         return self._run_once(resolved_id)
 
@@ -339,8 +342,11 @@ class WorkerRuntime:
 
         if context.lease_lost:
             logger.warning("task result discarded after lease loss task_id=%s", lease.task_id)
+        elif isinstance(failure, TaskTimedOut):
+            self._record_failure(lease, context, "TaskTimedOut: configured execution deadline exceeded",
+                                 immediate=False, retryable=True, failure_code="TASK_TIMEOUT")
         elif isinstance(failure, TaskCancelled):
-            self._record_failure(lease, context, "TaskCancelled: cooperative cancellation or timeout",
+            self._record_failure(lease, context, "TaskCancelled: cooperative cancellation requested",
                                  immediate=True, retryable=True, failure_code="TASK_CANCELLED")
         elif failure is not None:
             # Exception messages may contain credentials or request data.
