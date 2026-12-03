@@ -19,6 +19,7 @@ from app_factory.task_engine import (
     claim_next_task,
     finish_task,
     heartbeat_task,
+    task_cancellation_requested,
 )
 
 logger = logging.getLogger(__name__)
@@ -343,6 +344,18 @@ class WorkerRuntime:
                 context._cancel_event.set()
                 return
             context._heartbeat_count += 1
+            try:
+                with self._session_factory() as db:
+                    cancelled = task_cancellation_requested(db, lease.task_id)
+            except Exception as exc:
+                logger.error("cancellation check failed; abandoning task result task_id=%s error_type=%s",
+                             lease.task_id, type(exc).__name__)
+                context._lease_lost_event.set()
+                context._cancel_event.set()
+                return
+            if cancelled:
+                context._cancel_event.set()
+                return
 
     def _record_failure(
         self,
