@@ -69,5 +69,74 @@ class RepositoryContractTests(unittest.TestCase):
             jsonschema.validate(example, schema)
 
 
+class WorkflowPolicyTests(unittest.TestCase):
+    SAFE_WORKFLOW = """name: App Factory Runtime
+permissions:
+  contents: read
+on:
+  push: {}
+  pull_request: {}
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+      - run: python -m pip install -r requirements-dev.txt -c constraints-ci.txt
+      - run: alembic upgrade head
+      - run: python scripts/validate.py
+      - run: python -m pytest -q tests/test_task_engine.py tests/test_worker_runtime.py tests/test_message_broker.py tests/test_inbox_outbox_cancellation.py tests/test_dag_definition.py tests/test_workflow_dispatcher.py tests/test_validate.py
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: appfactory
+          POSTGRES_PASSWORD: appfactory
+          POSTGRES_DB: appfactory_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U appfactory -d appfactory_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+      - run: python -m pip install -r requirements-dev.txt -c constraints-ci.txt
+      - run: alembic upgrade head
+      - run: python -m pytest -q tests/test_postgres_concurrency.py
+"""
+
+    def _validate_workflow(self, workflow_text: str) -> list[str]:
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            workflow_dir = root / ".github" / "workflows"
+            workflow_dir.mkdir(parents=True)
+            (workflow_dir / "app-factory-runtime.yml").write_text(workflow_text, encoding="utf-8")
+            validate.errors.clear()
+            with patch.object(validate, "ROOT", root):
+                validate.check_no_unapproved_workflows()
+            return list(validate.errors)
+
+    def test_read_only_test_workflow_is_allowed(self) -> None:
+        self.assertEqual(self._validate_workflow(self.SAFE_WORKFLOW), [])
+
+    def test_additional_trigger_is_rejected(self) -> None:
+        unsafe = self.SAFE_WORKFLOW.replace("  pull_request: {}", "  pull_request: {}\n  workflow_dispatch: {}")
+        errors = self._validate_workflow(unsafe)
+        self.assertTrue(any("only push and pull_request triggers" in item for item in errors))
+
+    def test_unapproved_shell_command_is_rejected(self) -> None:
+        unsafe = self.SAFE_WORKFLOW.replace("      - run: python scripts/validate.py", "      - run: git push origin main")
+        errors = self._validate_workflow(unsafe)
+        self.assertTrue(any("command outside the allowlist" in item for item in errors))
+
+
 if __name__ == '__main__':
     unittest.main()
