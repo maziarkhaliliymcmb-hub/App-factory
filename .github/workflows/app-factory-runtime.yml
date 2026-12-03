@@ -2,9 +2,9 @@ name: App Factory Runtime
 
 on:
   push:
-    branches: [main, agent/claude-dev, feature/durable-inbox-outbox-cancellation-v1]
+    branches: ["**"]
   pull_request:
-    branches: [main]
+    branches: ["**"]
 
 jobs:
   unit:

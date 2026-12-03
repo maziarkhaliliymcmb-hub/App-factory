@@ -6,10 +6,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app_factory.persistence.base import Base
-from app_factory.persistence.models import AuditEvent, Task
+from app_factory.persistence.models import AuditEvent, DeadLetter, Task
 from app_factory.task_engine import (
     claim_next_task, enqueue_task, finish_task, heartbeat_task,
     recover_expired_tasks,
+    utc_now,
 )
 
 
@@ -55,8 +56,9 @@ def test_claim_heartbeat_completion_and_token_hash(factory):
         assert stored.status == "completed" and stored.lease_token_hash is None
 
 
-def test_expired_lease_recovery_fences_stale_worker(factory):
+def test_expired_lease_recovery_fences_stale_worker(factory, monkeypatch):
     start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr("app_factory.task_engine.calculate_retry_delay", lambda attempt: 1.0)
     with factory.begin() as db:
         enqueue_task(db, task_type="unit", payload={}, max_attempts=3, available_at=start)
     with factory.begin() as db:
@@ -64,7 +66,7 @@ def test_expired_lease_recovery_fences_stale_worker(factory):
     with factory.begin() as db:
         assert recover_expired_tasks(db, now=start + timedelta(seconds=6)) == 1
     with factory.begin() as db:
-        new = claim_next_task(db, "worker-new", lease_seconds=30, now=start + timedelta(seconds=7))
+        new = claim_next_task(db, "worker-new", lease_seconds=30, now=start + timedelta(seconds=8))
         assert new.lease_generation > old.lease_generation
     with factory.begin() as db:
         with pytest.raises(ValueError, match="lost|expired|fenced"):
@@ -110,3 +112,74 @@ def test_task_type_filter_and_no_import_side_effect(factory):
     with factory.begin() as db:
         lease = claim_next_task(db, "worker", task_type="requested")
         assert lease.task_id == expected.id
+
+
+
+def test_naive_datetime_inputs_are_normalized_to_utc():
+    naive = datetime(2026, 12, 3, 12, 30)
+    normalized = utc_now(naive)
+    assert normalized.tzinfo is timezone.utc
+    assert normalized.hour == 12
+    aware = datetime(2026, 12, 3, 12, 30, tzinfo=timezone(timedelta(hours=2)))
+    assert utc_now(aware).hour == 10
+
+
+def test_empty_error_string_is_failure_and_terminal_attempt_is_quarantined(factory):
+    with factory.begin() as db:
+        task = enqueue_task(db, task_type="unit", payload={}, max_attempts=1)
+        task_id = task.id
+    with factory.begin() as db:
+        lease = claim_next_task(db, "worker")
+    with factory.begin() as db:
+        assert finish_task(db, task_id, worker_id="worker", lease_token=lease.lease_token,
+                           lease_generation=lease.lease_generation, error="",
+                           failure_code="EMPTY_ERROR") == "failed"
+    with factory() as db:
+        task = db.get(Task, task_id)
+        letter = db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id))
+        assert task.status == "failed"
+        assert task.failure_code == "EMPTY_ERROR"
+        assert letter is not None and letter.status == "quarantined"
+
+
+def test_non_retryable_failure_is_quarantined_without_retry(factory):
+    with factory.begin() as db:
+        task = enqueue_task(db, task_type="unit", payload={}, max_attempts=5)
+        task_id = task.id
+    with factory.begin() as db:
+        lease = claim_next_task(db, "worker")
+    with factory.begin() as db:
+        assert finish_task(db, task_id, worker_id="worker", lease_token=lease.lease_token,
+                           lease_generation=lease.lease_generation, error="policy denied",
+                           retryable=False, failure_code="POLICY_REJECTED") == "failed"
+    with factory() as db:
+        task = db.get(Task, task_id)
+        letter = db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id))
+        assert task.attempts == 1 and task.status == "failed"
+        assert letter.failure_code == "POLICY_REJECTED"
+
+
+def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, monkeypatch):
+    start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr("app_factory.task_engine.calculate_retry_delay", lambda attempt: 7.0)
+    with factory.begin() as db:
+        task = enqueue_task(db, task_type="unit", payload={}, max_attempts=2, available_at=start)
+        task_id = task.id
+    with factory.begin() as db:
+        first = claim_next_task(db, "worker-1", lease_seconds=5, now=start)
+    with factory.begin() as db:
+        assert recover_expired_tasks(db, now=start + timedelta(seconds=6)) == 1
+    with factory() as db:
+        task = db.get(Task, task_id)
+        assert task.status == "queued"
+        assert utc_now(task.available_at) == start + timedelta(seconds=13)
+        assert db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id)) is None
+    with factory.begin() as db:
+        second = claim_next_task(db, "worker-2", lease_seconds=5, now=start + timedelta(seconds=14))
+    with factory.begin() as db:
+        assert recover_expired_tasks(db, now=start + timedelta(seconds=20)) == 1
+    with factory() as db:
+        task = db.get(Task, task_id)
+        letter = db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id))
+        assert task.status == "failed"
+        assert letter is not None and letter.failure_code == "LEASE_EXPIRED"
