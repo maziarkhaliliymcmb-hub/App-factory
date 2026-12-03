@@ -76,6 +76,7 @@ def test_handler_failure_uses_task_engine_retry(factory):
         assert task.status == "queued"
         assert task.attempts == 1
         assert "RuntimeError" in task.error
+        assert "expected test failure" not in task.error
 
 
 def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
