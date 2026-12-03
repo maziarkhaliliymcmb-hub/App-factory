@@ -91,6 +91,17 @@ jobs:
     services:
       postgres:
         image: postgres:16
+        env:
+          POSTGRES_USER: appfactory
+          POSTGRES_PASSWORD: appfactory
+          POSTGRES_DB: appfactory_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U appfactory -d appfactory_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
