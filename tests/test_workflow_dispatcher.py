@@ -82,7 +82,7 @@ def test_register_definition_is_idempotent_and_version_immutable(factory):
     )
     with factory.begin() as db:
         with pytest.raises(ValueError, match="different digest"):
-            register_workflow_definition(db, changed, created_by="owner")
+            register_workflow_definition(db, changed, created_by="owner", registered_task_types={"build", "test", "package"})
 
 
 def test_create_run_is_idempotent_and_materializes_dependencies(factory):
