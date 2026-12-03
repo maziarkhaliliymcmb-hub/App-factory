@@ -340,6 +340,12 @@ class WorkerRuntime:
             with self._lock:
                 self._active.pop(lease.task_id, None)
 
+        # Process-control exceptions must never be swallowed as task failures.
+        # Let the worker thread/process terminate; lease recovery will reconcile
+        # the still-running task after its lease expires.
+        if isinstance(failure, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+            raise failure
+
         if context.lease_lost:
             logger.warning("task result discarded after lease loss task_id=%s", lease.task_id)
         elif isinstance(failure, TaskTimedOut):
