@@ -2,7 +2,7 @@ name: App Factory Runtime
 
 on:
   push:
-    branches: [main, agent/claude-dev, feature/durable-inbox-outbox-cancellation-v1, feature/agent-reliability-contracts-r0, feature/task-engine-hardening-r1]
+    branches: ["**"]
   pull_request:
     branches: ["**"]
 
