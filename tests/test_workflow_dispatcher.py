@@ -270,3 +270,15 @@ def test_registration_rejects_forged_validated_digest(factory):
     with factory.begin() as db:
         with pytest.raises(ValueError, match="digest"):
             register_workflow_definition(db, forged, created_by="owner")
+
+
+def test_cancel_after_all_tasks_complete_does_not_overwrite_success(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {}}]
+    run_id, _ = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+    claim_and_finish(factory, "build", worker_id="worker-finish")
+    with factory.begin() as db:
+        assert cancel_workflow_run(db, run_id, actor_id="owner") == "succeeded"
+    with factory() as db:
+        assert db.get(WorkflowRun, run_id).status == "succeeded"
