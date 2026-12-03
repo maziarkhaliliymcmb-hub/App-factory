@@ -234,8 +234,9 @@ def _reconcile_nodes(db: Session, *, run: WorkflowRun,
     if not task_ids:
         return
     tasks = {task.id: task for task in db.scalars(
-        select(Task).where(Task.id.in_(task_ids))
+        select(Task).where(Task.id.in_(task_ids)).with_for_update()
     ).all()}
+    projections: list[tuple[WorkflowNodeRun, Task, str]] = []
     for node in nodes:
         if not node.task_id:
             continue
@@ -247,6 +248,10 @@ def _reconcile_nodes(db: Session, *, run: WorkflowRun,
                      else _TERMINAL_TASK_TO_NODE.get(task.status))
         if projected is None:
             raise RuntimeError(f"unsupported Task status {task.status!r} for workflow reconciliation")
+        projections.append((node, task, projected))
+
+    # Validate every link before mutating any node projection.
+    for node, task, projected in projections:
         if node.status != projected:
             previous = node.status
             node.status = projected
@@ -401,8 +406,6 @@ def cancel_workflow_run(
         return run.status
 
     previous = run.status
-    run.status = "cancel_requested"
-    run.cancel_requested_at = run.cancel_requested_at or current
     definition = db.get(WorkflowDefinition, run.definition_id)
     if definition is None or definition.definition_digest != run.definition_digest:
         raise RuntimeError("workflow run definition digest no longer matches its pinned definition")
@@ -414,17 +417,25 @@ def cancel_workflow_run(
         .with_for_update()
     ).all()
     definition_nodes = _assert_node_snapshots(definition, nodes)
+    task_ids = [node.task_id for node in nodes if node.task_id]
+    tasks = {task.id: task for task in db.scalars(
+        select(Task).where(Task.id.in_(task_ids)).with_for_update()
+    ).all()} if task_ids else {}
+    for node in nodes:
+        if node.task_id:
+            task = tasks.get(node.task_id)
+            if task is None:
+                raise RuntimeError(f"workflow node {node.node_id} references a missing Task")
+            _assert_task_matches_node(task, run, node, definition_nodes[node.node_id])
+
+    # No workflow or Task state is mutated until all persisted links are validated.
+    run.status = "cancel_requested"
+    run.cancel_requested_at = run.cancel_requested_at or current
     for node in nodes:
         if node.status == "pending":
             node.status = "cancelled"
             node.updated_at = current
         elif node.task_id:
-            task = db.scalar(select(Task).where(
-                Task.id == node.task_id
-            ).with_for_update())
-            if task is None:
-                raise RuntimeError(f"workflow node {node.node_id} references a missing Task")
-            _assert_task_matches_node(task, run, node, definition_nodes[node.node_id])
             outcome = cancel_task(db, node.task_id, actor_id=actor_id, now=current)
             if outcome in {"cancelled"}:
                 node.status = "cancelled"
