@@ -1,6 +1,6 @@
 # R2-G — Strict JSON Payload Contract
 
-**Status:** Implemented on a follow-up branch stacked on PR #10; awaiting exact-head CI. No merge or runtime activation.
+**Status:** Implemented and exact-head CI validated in PR #11 (Unit: 102 passed; PostgreSQL concurrency: 7 passed). No merge or runtime activation.
 
 ## Objective
 
