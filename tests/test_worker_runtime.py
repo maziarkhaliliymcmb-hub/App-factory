@@ -52,9 +52,6 @@ def test_run_once_executes_only_registered_handler_and_completes(factory):
     assert runtime.is_running is False
     assert runtime.run_once("test-worker") is True
     assert runtime.is_running is False
-    # A stopped pool can still be used in explicit one-shot test/manual mode.
-    assert runtime.run_once("manual-after-stop") is False
-
     with factory() as db:
         task = db.get(Task, task_id)
         assert task.status == "completed"
@@ -110,6 +107,13 @@ def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
         task = db.get(Task, task_id)
         assert task.status == "queued"
         assert task.attempts == 1
+
+    # After shutdown, explicit one-shot mode remains available for manual recovery.
+    assert runtime.run_once("manual-after-stop") is True
+    with factory() as db:
+        task = db.get(Task, task_id)
+        assert task.status == "completed"
+        assert task.attempts == 2
 
 
 def test_graceful_stop_drains_inflight_task(factory):
