@@ -15,6 +15,8 @@ from app_factory.worker_runtime import (
     TaskContext,
     WorkerRuntime,
     WorkerRuntimeConfig,
+    NonRetryableTaskError,
+    TaskTimedOut,
 )
 
 
@@ -68,8 +70,9 @@ def test_handler_failure_uses_task_engine_retry(factory):
         factory,
         {"echo": fail},
         WorkerRuntimeConfig(enabled=True, heartbeat_interval_seconds=1, lease_seconds=10),
+        worker_credentials={"test-worker": "test-worker-secret-001"},
     )
-    assert runtime.run_once("test-worker") is True
+    assert runtime.run_once("test-worker", credential="test-worker-secret-001") is True
 
     with factory() as db:
         task = db.get(Task, task_id)
@@ -97,8 +100,9 @@ def test_heartbeat_renews_lease_during_long_handler(factory):
             lease_seconds=5,
             heartbeat_interval_seconds=1,
         ),
+        worker_credentials={"heartbeat-test-worker": "heartbeat-secret-0001"},
     )
-    assert runtime.run_once("heartbeat-test-worker") is True
+    assert runtime.run_once("heartbeat-test-worker", credential="heartbeat-secret-0001") is True
     assert observed_context[0].heartbeat_count >= 1
 
     with factory() as db:
@@ -127,6 +131,10 @@ def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
             heartbeat_interval_seconds=1,
             max_concurrency=1,
         ),
+        worker_credentials={
+            "app-factory-worker-1": "runtime-worker-secret-001",
+            "manual-after-stop": "manual-worker-secret-001",
+        },
     )
     runtime.start()
     assert started.wait(2)
@@ -139,7 +147,7 @@ def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
         assert task.attempts == 1
 
     # After shutdown, explicit one-shot mode remains available for manual recovery.
-    assert runtime.run_once("manual-after-stop") is True
+    assert runtime.run_once("manual-after-stop", credential="manual-worker-secret-001") is True
     with factory() as db:
         task = db.get(Task, task_id)
         assert task.status == "completed"
@@ -166,6 +174,7 @@ def test_graceful_stop_drains_inflight_task(factory):
             heartbeat_interval_seconds=1,
             max_concurrency=1,
         ),
+        worker_credentials={"app-factory-worker-1": "runtime-worker-secret-001"},
     )
     runtime.start()
     assert started.wait(2)
@@ -219,3 +228,77 @@ def test_context_surfaces_cancellation_and_lease_loss():
     assert context.lease_lost is True
     with pytest.raises(TaskCancelled, match="lease was lost"):
         context.raise_if_cancelled()
+
+
+
+def test_worker_identity_requires_valid_credential(factory):
+    task_id = enqueue(factory)
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": lambda _payload, _context: {"ok": True}},
+        WorkerRuntimeConfig(enabled=True),
+        worker_credentials={"trusted-worker": "trusted-worker-secret-001"},
+    )
+    with pytest.raises(PermissionError, match="authentication failed"):
+        runtime.run_once("trusted-worker", credential="wrong-secret")
+    with factory() as db:
+        assert db.get(Task, task_id).status == "queued"
+
+
+def test_non_retryable_handler_error_is_quarantined(factory):
+    task_id = enqueue(factory, max_attempts=4)
+
+    def reject(_payload, _context):
+        raise NonRetryableTaskError("policy says no")
+
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": reject},
+        WorkerRuntimeConfig(enabled=True),
+        worker_credentials={"policy-worker": "policy-worker-secret-001"},
+    )
+    assert runtime.run_once("policy-worker", credential="policy-worker-secret-001") is True
+    with factory() as db:
+        from app_factory.persistence.models import DeadLetter
+        task = db.get(Task, task_id)
+        letter = db.query(DeadLetter).filter_by(task_id=task_id).one()
+        assert task.status == "failed"
+        assert letter.failure_code == "HANDLER_NON_RETRYABLE"
+
+
+def test_base_exception_is_recorded_as_terminal_failure(factory):
+    task_id = enqueue(factory, max_attempts=4)
+
+    class FatalWorkerSignal(BaseException):
+        pass
+
+    def fatal(_payload, _context):
+        raise FatalWorkerSignal()
+
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": fatal},
+        WorkerRuntimeConfig(enabled=True),
+        worker_credentials={"fatal-worker": "fatal-worker-secret-001"},
+    )
+    assert runtime.run_once("fatal-worker", credential="fatal-worker-secret-001") is True
+    with factory() as db:
+        from app_factory.persistence.models import DeadLetter
+        assert db.get(Task, task_id).status == "failed"
+        assert db.query(DeadLetter).filter_by(task_id=task_id).count() == 1
+
+
+def test_handler_timeout_is_cooperative_and_fences_result(factory):
+    task_id = enqueue(factory)
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": lambda _payload, context: (context.wait_for_cancellation(timeout=3), context.raise_if_cancelled())},
+        WorkerRuntimeConfig(enabled=True, lease_seconds=5, heartbeat_interval_seconds=0.1,
+                            handler_timeout_seconds=0.2),
+        worker_credentials={"timeout-worker": "timeout-worker-secret-001"},
+    )
+    assert runtime.run_once("timeout-worker", credential="timeout-worker-secret-001") is True
+    with factory() as db:
+        task = db.get(Task, task_id)
+        assert task.status == "queued"
+        assert task.result == {}
