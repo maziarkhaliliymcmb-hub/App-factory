@@ -67,7 +67,7 @@ def test_handler_failure_uses_task_engine_retry(factory):
     runtime = WorkerRuntime(
         factory,
         {"echo": fail},
-        WorkerRuntimeConfig(heartbeat_interval_seconds=1, lease_seconds=10),
+        WorkerRuntimeConfig(enabled=True, heartbeat_interval_seconds=1, lease_seconds=10),
     )
     assert runtime.run_once("test-worker") is True
 

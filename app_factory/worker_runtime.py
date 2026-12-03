@@ -114,6 +114,7 @@ class WorkerRuntime:
         self._lock = threading.RLock()
         self._threads: list[threading.Thread] = []
         self._active: dict[str, TaskContext] = {}
+        self._task_type_cursor = 0
 
     @property
     def is_running(self) -> bool:
@@ -212,10 +213,19 @@ class WorkerRuntime:
         if respect_stop and self._stop_event.is_set():
             return False
 
+        # Rotate the first task type on every poll so a busy queue cannot
+        # indefinitely starve other registered task types.
+        with self._lock:
+            task_types = tuple(self._handlers)
+            offset = self._task_type_cursor % len(task_types)
+            self._task_type_cursor = (offset + 1) % len(task_types)
+        ordered_types = task_types[offset:] + task_types[:offset]
+
         # Only task types with explicitly registered handlers are claimable.
-        for task_type, candidate in self._handlers.items():
+        for task_type in ordered_types:
             if respect_stop and self._stop_event.is_set():
                 return False
+            candidate = self._handlers[task_type]
             with self._session_factory.begin() as db:
                 lease = claim_next_task(
                     db,
