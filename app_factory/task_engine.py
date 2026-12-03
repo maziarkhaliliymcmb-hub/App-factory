@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -222,7 +223,7 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
         raise ValueError("result must be a JSON object")
     if not isinstance(retryable, bool):
         raise ValueError("retryable must be a boolean")
-    if not isinstance(failure_code, str) or not __import__("re").fullmatch(r"[A-Z0-9_.-]{1,80}", failure_code):
+    if not isinstance(failure_code, str) or not re.fullmatch(r"[A-Z0-9_.-]{1,80}", failure_code):
         raise ValueError("failure_code must be a safe uppercase code (1..80 characters)")
     if error is not None and not isinstance(error, str):
         raise ValueError("error must be a string or None")
