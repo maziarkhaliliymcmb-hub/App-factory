@@ -65,12 +65,12 @@ def validate_workflow_definition(
     if not _is_int(version) or version < 1:
         raise ValueError("definition_version must be an integer >= 1")
 
+    if not _is_int(max_nodes) or max_nodes < 1:
+        raise ValueError("max_nodes must be an integer >= 1")
+    if not _is_int(max_concurrency_limit) or max_concurrency_limit < 1:
+        raise ValueError("max_concurrency_limit must be an integer >= 1")
     max_nodes = min(max_nodes, 256)
     max_concurrency_limit = min(max_concurrency_limit, 32)
-    if not _is_int(max_nodes) or max_nodes < 1:
-        raise ValueError("max_nodes must be >= 1")
-    if not _is_int(max_concurrency_limit) or max_concurrency_limit < 1:
-        raise ValueError("max_concurrency_limit must be >= 1")
 
     concurrency = definition["max_concurrency"]
     if (not _is_int(concurrency) or concurrency < 1
