@@ -201,15 +201,13 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
     current = utc_now(now)
     values: dict = {"claimed_by": None, "lease_token_hash": None,
                     "lease_expires_at": None, "heartbeat_at": None, "updated_at": current}
-    task = db.get(Task, task_id)
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
     if task is None:
         raise ValueError("task not found")
     if task.cancel_requested_at is not None:
         values.update(status="cancelled", cancelled_at=current, error=None)
         outcome = "cancelled"
     elif error:
-        if task is None:
-            raise ValueError("task not found")
         delay = calculate_retry_delay(task.attempts) if retry_delay_seconds is None else max(0.0, min(float(retry_delay_seconds), 86400.0))
         values.update(status="queued" if task.attempts < task.max_attempts else "failed",
                       error=error[:4000], available_at=current + timedelta(seconds=delay))
