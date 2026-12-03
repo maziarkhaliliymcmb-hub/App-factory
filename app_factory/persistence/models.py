@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Index, Integer, JSON, String, Text, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app_factory.persistence.base import Base
@@ -23,6 +23,9 @@ class Task(Base):
     __table_args__ = (
         Index("ix_af_tasks_queue", "status", "available_at", "priority", "created_at"),
         Index("ix_af_tasks_expiry", "status", "lease_expires_at"),
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled')", name="ck_af_tasks_status"),
+        CheckConstraint("attempts >= 0 AND max_attempts BETWEEN 1 AND 20 AND attempts <= max_attempts", name="ck_af_tasks_attempt_bounds"),
+        CheckConstraint("lease_generation >= 0", name="ck_af_tasks_lease_generation"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -44,6 +47,7 @@ class Task(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     error: Mapped[str | None] = mapped_column(Text)
+    failure_code: Mapped[str | None] = mapped_column(String(80))
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
@@ -69,6 +73,25 @@ Index("uq_af_tasks_idempotency_nonnull", Task.idempotency_key, unique=True,
       sqlite_where=text("idempotency_key IS NOT NULL"))
 
 
+class DeadLetter(Base):
+    """Quarantined terminal task failure; replay requires a separate controlled action."""
+    __tablename__ = "af_dead_letters"
+    __table_args__ = (
+        Index("uq_af_dead_letters_task", "task_id", unique=True),
+        CheckConstraint("status IN ('quarantined','resolved')", name="ck_af_dead_letters_status"),
+        CheckConstraint("attempts >= 0", name="ck_af_dead_letters_attempts"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    task_id: Mapped[str] = mapped_column(ForeignKey("af_tasks.id", ondelete="RESTRICT"), nullable=False)
+    failure_code: Mapped[str] = mapped_column(String(80), nullable=False)
+    error_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="quarantined")
+    quarantined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class InboxMessage(Base):
     """Deduplicated inbound message committed atomically with its Task."""
     __tablename__ = "af_inbox_messages"
@@ -81,7 +104,7 @@ class InboxMessage(Base):
     source: Mapped[str] = mapped_column(String(120), nullable=False)
     external_message_id: Mapped[str] = mapped_column(String(200), nullable=False)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    task_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("af_tasks.id", ondelete="RESTRICT"), nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
@@ -92,6 +115,9 @@ class OutboxMessage(Base):
         Index("uq_af_outbox_idempotency", "idempotency_key", unique=True),
         Index("ix_af_outbox_ready", "status", "available_at", "created_at"),
         Index("ix_af_outbox_expiry", "status", "lease_expires_at"),
+        CheckConstraint("status IN ('pending','leased','delivered','failed')", name="ck_af_outbox_status"),
+        CheckConstraint("attempts >= 0 AND max_attempts BETWEEN 1 AND 20 AND attempts <= max_attempts", name="ck_af_outbox_attempt_bounds"),
+        CheckConstraint("lease_generation >= 0", name="ck_af_outbox_lease_generation"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
