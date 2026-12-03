@@ -10,7 +10,7 @@ The caller must commit the transaction before acknowledging the upstream transpo
 
 ## Outbox contract
 
-`enqueue_outbound` stores a durable outbound event with a caller-provided idempotency key. A dispatcher claims pending events with an opaque lease token and monotonically increasing fencing generation. Acknowledgement and retry require the exact unexpired lease. Expired leases are recovered; attempts are bounded; failure codes are constrained and raw exception text is not stored.
+`enqueue_outbound` stores a durable outbound event with a caller-provided idempotency key. A dispatcher claims pending events with an opaque lease token and monotonically increasing fencing generation. Acknowledgement and retry require the exact unexpired lease. Expired leases are recovered with bounded exponential backoff and jitter (2-second base, 300-second cap); the retry delay is derived from the already-consumed delivery attempt. An expired lease at the attempt limit transitions directly to terminal `failed` and is never requeued. Recovery clears the old lease, increments the fencing generation, and records the chosen delay in the audit event. Attempts are bounded; failure codes are constrained and raw exception text is not stored.
 
 Delivery is **at-least-once**. A crash after the remote destination accepts a message but before local acknowledgement can cause redelivery. Destination adapters must pass the stable idempotency key to destinations that support deduplication, or otherwise implement an idempotent side effect.
 
@@ -32,4 +32,4 @@ All service functions use caller-owned SQLAlchemy sessions and transactions. No 
 
 ## Validation scope
 
-Tests cover inbound replay and conflict detection, outbox idempotency, claim/acknowledge/retry, stale-lease fencing, attempt exhaustion, and queued/running cancellation. The CI migration job applies the additive Alembic revision on SQLite; PostgreSQL Task Engine concurrency remains a separate CI check.
+Tests cover inbound replay and conflict detection, outbox idempotency, claim/acknowledge/retry, stale-lease fencing, expired-lease backoff and attempt exhaustion, and queued/running cancellation. PostgreSQL concurrency tests prove distinct workers cannot claim the same Outbox message, concurrent expired-lease recovery applies one fenced recovery with backoff, and exhausted leases become terminal without requeue. The CI migration job applies the additive Alembic revision on SQLite; PostgreSQL Task, DAG, and Outbox concurrency checks run separately.

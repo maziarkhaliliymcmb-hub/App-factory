@@ -130,3 +130,62 @@ def test_running_task_cancellation_is_durable_and_fences_completion_as_cancelled
         assert task.status == "cancelled"
         assert task.result == {}
         assert task.cancelled_at is not None
+
+
+def test_outbox_expired_lease_uses_backoff_before_reclaim(factory, monkeypatch):
+    start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    expiry_recovery = start + timedelta(seconds=6)
+    monkeypatch.setattr("app_factory.inbox_outbox.calculate_retry_delay", lambda attempt: 17.5)
+    with factory.begin() as db:
+        outbox_id = enqueue_outbound(
+            db, destination="webhook:backoff", event_type="event", payload={},
+            idempotency_key="outbox-expiry-backoff", max_attempts=3, available_at=start,
+        )
+    with factory.begin() as db:
+        first = claim_outbound(db, "worker-a", lease_seconds=5, now=start)
+    assert first is not None
+    with factory.begin() as db:
+        assert claim_outbound(db, "worker-b", lease_seconds=5, now=expiry_recovery) is None
+    with factory() as db:
+        row = db.get(OutboxMessage, outbox_id)
+        assert row.status == "pending"
+        assert row.attempts == 1
+        assert row.lease_generation == first.lease_generation + 1
+        assert row.available_at.replace(tzinfo=timezone.utc) == expiry_recovery + timedelta(seconds=17.5)
+        assert row.claimed_by is None
+        assert row.lease_token_hash is None
+        assert row.lease_expires_at is None
+        assert row.last_error_code == "LEASE_EXPIRED"
+    with factory.begin() as db:
+        assert claim_outbound(db, "worker-c", lease_seconds=5,
+                              now=expiry_recovery + timedelta(seconds=17)) is None
+    with factory.begin() as db:
+        second = claim_outbound(db, "worker-c", lease_seconds=5,
+                                now=expiry_recovery + timedelta(seconds=18))
+    assert second is not None
+    assert second.outbox_id == outbox_id
+    assert second.attempts == 2
+
+
+def test_outbox_expired_lease_at_attempt_limit_becomes_terminal(factory):
+    start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    with factory.begin() as db:
+        outbox_id = enqueue_outbound(
+            db, destination="webhook:exhausted", event_type="event", payload={},
+            idempotency_key="outbox-expiry-exhausted", max_attempts=1, available_at=start,
+        )
+    with factory.begin() as db:
+        lease = claim_outbound(db, "worker-a", lease_seconds=5, now=start)
+    assert lease is not None
+    with factory.begin() as db:
+        assert claim_outbound(db, "worker-b", lease_seconds=5,
+                              now=start + timedelta(seconds=6)) is None
+    with factory() as db:
+        row = db.get(OutboxMessage, outbox_id)
+        assert row.status == "failed"
+        assert row.attempts == 1
+        assert row.lease_generation == lease.lease_generation + 1
+        assert row.last_error_code == "LEASE_EXPIRED"
+        assert row.claimed_by is None
+        assert row.lease_token_hash is None
+        assert row.lease_expires_at is None

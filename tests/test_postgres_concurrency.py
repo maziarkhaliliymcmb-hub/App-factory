@@ -1,4 +1,5 @@
 """PostgreSQL-only concurrency proof. Set APP_FACTORY_DATABASE_URL in CI."""
+from datetime import datetime, timedelta, timezone
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -9,8 +10,9 @@ from sqlalchemy.orm import sessionmaker
 
 from app_factory.persistence.base import Base
 from app_factory.persistence.models import (
-    Task, WorkflowDefinition, WorkflowNodeRun, WorkflowRun,
+    AuditEvent, OutboxMessage, Task, WorkflowDefinition, WorkflowNodeRun, WorkflowRun,
 )
+from app_factory.inbox_outbox import claim_outbound, enqueue_outbound
 from app_factory.task_engine import claim_next_task, enqueue_task, finish_task
 from app_factory.workflows.dag import validate_workflow_definition
 from app_factory.workflows.dispatcher import (
@@ -244,4 +246,127 @@ def test_workflow_cancel_racing_task_completion_reconciles_to_one_terminal_state
                 assert run.status == "cancelled"
     finally:
         _cleanup_workflow(sessions, workflow_type)
+        engine.dispose()
+
+
+def test_two_workers_never_claim_the_same_outbox_message():
+    engine, sessions = _database()
+    outbox_ids = []
+    try:
+        with sessions.begin() as db:
+            outbox_ids = [
+                enqueue_outbound(db, destination="postgres:claim", event_type="event",
+                                 payload={"n": index}, idempotency_key=f"pg-outbox-claim:{index}")
+                for index in range(2)
+            ]
+        barrier = Barrier(2)
+
+        def claim(worker):
+            barrier.wait()
+            with sessions.begin() as db:
+                lease = claim_outbound(db, worker, lease_seconds=30)
+                return lease.outbox_id if lease else None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(claim, ["outbox-worker-a", "outbox-worker-b"]))
+        assert all(results)
+        assert len(set(results)) == 2
+        assert set(results) == set(outbox_ids)
+        with sessions() as db:
+            rows = db.scalars(select(OutboxMessage).where(
+                OutboxMessage.id.in_(outbox_ids)
+            )).all()
+            assert all(row.status == "leased" for row in rows)
+            assert all(row.attempts == 1 for row in rows)
+    finally:
+        with sessions.begin() as db:
+            db.query(OutboxMessage).filter(OutboxMessage.id.in_(outbox_ids)).delete(
+                synchronize_session=False
+            )
+        engine.dispose()
+
+
+def test_concurrent_expired_outbox_recovery_applies_one_backoff_and_fences_lease():
+    engine, sessions = _database()
+    outbox_id = None
+    start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    recovery_time = start + timedelta(seconds=6)
+    try:
+        with sessions.begin() as db:
+            outbox_id = enqueue_outbound(
+                db, destination="postgres:expiry", event_type="event", payload={},
+                idempotency_key="pg-outbox-expired-recovery", max_attempts=3,
+                available_at=start,
+            )
+        with sessions.begin() as db:
+            original = claim_outbound(db, "outbox-original", lease_seconds=5, now=start)
+        assert original is not None
+        barrier = Barrier(2)
+
+        def recover(worker):
+            barrier.wait()
+            with sessions.begin() as db:
+                return claim_outbound(db, worker, lease_seconds=5, now=recovery_time)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(recover, ["outbox-recover-a", "outbox-recover-b"]))
+        assert results == [None, None]
+        with sessions() as db:
+            row = db.get(OutboxMessage, outbox_id)
+            assert row.status == "pending"
+            assert row.attempts == 1
+            assert row.lease_generation == original.lease_generation + 1
+            assert row.available_at > recovery_time
+            assert row.last_error_code == "LEASE_EXPIRED"
+            assert row.claimed_by is None
+            assert row.lease_token_hash is None
+            assert row.lease_expires_at is None
+            recovery_events = db.scalars(select(AuditEvent).where(
+                AuditEvent.resource_type == "outbox",
+                AuditEvent.resource_id == outbox_id,
+                AuditEvent.action == "outbox.lease.expired",
+            )).all()
+            assert len(recovery_events) == 1
+            assert recovery_events[0].details["backoff_seconds"] > 0
+    finally:
+        with sessions.begin() as db:
+            if outbox_id:
+                db.query(OutboxMessage).filter(OutboxMessage.id == outbox_id).delete(
+                    synchronize_session=False
+                )
+        engine.dispose()
+
+
+def test_expired_outbox_at_attempt_limit_is_failed_without_requeue():
+    engine, sessions = _database()
+    outbox_id = None
+    start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    try:
+        with sessions.begin() as db:
+            outbox_id = enqueue_outbound(
+                db, destination="postgres:exhausted", event_type="event", payload={},
+                idempotency_key="pg-outbox-expired-exhausted", max_attempts=1,
+                available_at=start,
+            )
+        with sessions.begin() as db:
+            original = claim_outbound(db, "outbox-original", lease_seconds=5, now=start)
+        assert original is not None
+        with sessions.begin() as db:
+            assert claim_outbound(db, "outbox-recovery", lease_seconds=5,
+                                  now=start + timedelta(seconds=6)) is None
+        with sessions() as db:
+            row = db.get(OutboxMessage, outbox_id)
+            assert row.status == "failed"
+            assert row.attempts == 1
+            assert row.lease_generation == original.lease_generation + 1
+            assert row.last_error_code == "LEASE_EXPIRED"
+            assert row.claimed_by is None
+            assert row.lease_token_hash is None
+            assert row.lease_expires_at is None
+    finally:
+        with sessions.begin() as db:
+            if outbox_id:
+                db.query(OutboxMessage).filter(OutboxMessage.id == outbox_id).delete(
+                    synchronize_session=False
+                )
         engine.dispose()
