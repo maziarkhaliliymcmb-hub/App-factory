@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app_factory.persistence.models import AuditEvent, InboxMessage, OutboxMessage
-from app_factory.task_engine import enqueue_task, utc_now
+from app_factory.task_engine import calculate_retry_delay, enqueue_task, utc_now
 
 _SAFE_CODE = re.compile(r"^[A-Z0-9_.-]{1,80}$")
 
@@ -150,8 +150,11 @@ def claim_outbound(db: Session, worker_id: str, *, lease_seconds: int = 60,
         OutboxMessage.status == "leased", OutboxMessage.lease_expires_at <= current
     ).with_for_update(skip_locked=True).limit(100)).all()
     for row in expired:
-        row.status = "pending" if row.attempts < row.max_attempts else "failed"
-        row.available_at = current
+        old_generation = row.lease_generation
+        can_retry = row.attempts < row.max_attempts
+        backoff_seconds = calculate_retry_delay(row.attempts) if can_retry else 0.0
+        row.status = "pending" if can_retry else "failed"
+        row.available_at = current + timedelta(seconds=backoff_seconds) if can_retry else current
         row.claimed_by = None
         row.lease_token_hash = None
         row.lease_expires_at = None
@@ -160,7 +163,9 @@ def claim_outbound(db: Session, worker_id: str, *, lease_seconds: int = 60,
         row.last_error_code = "LEASE_EXPIRED"
         _audit(db, actor="outbox-recovery", action="outbox.lease.expired",
                resource_type="outbox", resource_id=row.id,
-               details={"new_status": row.status, "lease_generation": row.lease_generation})
+               details={"new_status": row.status, "lease_generation": row.lease_generation,
+                        "previous_generation": old_generation, "attempts": row.attempts,
+                        "backoff_seconds": backoff_seconds})
     row = db.scalar(select(OutboxMessage).where(
         OutboxMessage.status == "pending", OutboxMessage.available_at <= current
     ).order_by(OutboxMessage.available_at.asc(), OutboxMessage.created_at.asc())
