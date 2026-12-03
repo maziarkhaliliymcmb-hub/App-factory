@@ -360,3 +360,30 @@ def test_dispatch_requires_task_type_to_be_registered_by_current_runtime(factory
             WorkflowNodeRun.workflow_run_id == run_id
         ))
         assert node.status == "pending"
+
+
+def test_registration_revalidates_forged_dag_contract(factory):
+    import hashlib
+    import json
+    from app_factory.workflows.dag import ValidatedDAG
+
+    validated = make_definition(
+        [{"id": "a", "task_type": "build", "payload": {}}], []
+    )
+    invalid = dict(validated.definition)
+    invalid["edges"] = [{"from": "a", "to": "a"}]
+    encoded = json.dumps(
+        invalid, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    forged = ValidatedDAG(
+        definition=invalid,
+        definition_digest=hashlib.sha256(encoded).hexdigest(),
+        topological_order=("a",),
+    )
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="self-dependencies"):
+            register_workflow_definition(
+                db, forged, created_by="owner",
+                registered_task_types={"build", "test", "package"},
+            )
