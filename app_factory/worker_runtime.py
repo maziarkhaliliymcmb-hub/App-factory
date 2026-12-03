@@ -5,6 +5,8 @@ executes task payloads. Only registered handlers can run; payloads are data.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import threading
 import time
@@ -31,6 +33,14 @@ class TaskCancelled(Exception):
     """Raised by a handler when it cooperatively observes cancellation."""
 
 
+class TaskTimedOut(TaskCancelled):
+    """Raised when the configured cooperative handler deadline is exceeded."""
+
+
+class NonRetryableTaskError(Exception):
+    """Explicitly classify a handler failure as terminal and quarantine it."""
+
+
 @dataclass(frozen=True)
 class WorkerRuntimeConfig:
     enabled: bool = False
@@ -40,6 +50,7 @@ class WorkerRuntimeConfig:
     heartbeat_interval_seconds: float = 15.0
     max_concurrency: int = 1
     shutdown_timeout_seconds: float = 30.0
+    handler_timeout_seconds: float = 900.0
 
     def __post_init__(self) -> None:
         if not self.worker_name or len(self.worker_name) > 140:
@@ -54,6 +65,8 @@ class WorkerRuntimeConfig:
             raise ValueError("max_concurrency must be between 1 and 32")
         if self.shutdown_timeout_seconds <= 0:
             raise ValueError("shutdown_timeout_seconds must be > 0")
+        if self.handler_timeout_seconds <= 0:
+            raise ValueError("handler_timeout_seconds must be > 0")
 
 
 @dataclass
@@ -63,6 +76,8 @@ class TaskContext:
     lease_generation: int
     _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _lease_lost_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _timeout_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _deadline_monotonic: float | None = field(default=None, repr=False)
     _heartbeat_count: int = field(default=0, init=False, repr=False)
 
     @property
@@ -83,6 +98,11 @@ class TaskContext:
         return self._cancel_event.wait(timeout)
 
     def raise_if_cancelled(self) -> None:
+        if (self._deadline_monotonic is not None and time.monotonic() >= self._deadline_monotonic):
+            self._timeout_event.set()
+            self._cancel_event.set()
+        if self._timeout_event.is_set():
+            raise TaskTimedOut("task exceeded its configured execution deadline")
         if self.lease_lost:
             raise TaskCancelled("worker lease was lost; task result cannot be committed")
         if self.cancellation_requested:
@@ -103,6 +123,8 @@ class WorkerRuntime:
         session_factory: sessionmaker,
         handlers: Mapping[str, TaskHandler],
         config: WorkerRuntimeConfig | None = None,
+        *,
+        worker_credentials: Mapping[str, str] | None = None,
     ) -> None:
         if not handlers:
             raise ValueError("at least one explicitly registered task handler is required")
@@ -116,7 +138,15 @@ class WorkerRuntime:
 
         self._session_factory = session_factory
         self._handlers = normalized
+        self._worker_credentials = dict(worker_credentials or {})
+        self._worker_credential_hashes = {
+            worker_id: hashlib.sha256(secret.encode("utf-8")).hexdigest()
+            for worker_id, secret in self._worker_credentials.items()
+            if isinstance(worker_id, str) and worker_id and isinstance(secret, str) and len(secret) >= 16
+        }
         self.config = config or WorkerRuntimeConfig()
+        if len(self._worker_credential_hashes) != len(worker_credentials or {}):
+            raise ValueError("each worker credential must have a non-empty ID and at least 16 characters")
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
         self._threads: list[threading.Thread] = []
@@ -137,6 +167,9 @@ class WorkerRuntime:
         """Start polling threads only after explicit configuration opt-in."""
         if not self.config.enabled:
             raise RuntimeError("worker runtime is disabled by default; set enabled=True explicitly")
+        expected_ids = {f"{self.config.worker_name}-{i + 1}" for i in range(self.config.max_concurrency)}
+        if not expected_ids.issubset(self._worker_credential_hashes):
+            raise RuntimeError("authenticated credentials are required for every worker identity")
         with self._lock:
             if any(thread.is_alive() for thread in self._threads):
                 raise RuntimeError("worker runtime is already running")
@@ -189,15 +222,32 @@ class WorkerRuntime:
 
         return not any(thread.is_alive() for thread in threads)
 
-    def run_once(self, worker_id: str | None = None) -> bool:
+    def run_once(self, worker_id: str | None = None, *, credential: str | None = None) -> bool:
         """Claim and execute at most one task synchronously (manual/test mode)."""
         if not self.config.enabled:
             raise RuntimeError("worker runtime is disabled by default; set enabled=True explicitly")
         if self.is_running:
             raise RuntimeError("run_once cannot be mixed with a started worker pool")
-        return self._run_once(worker_id or f"{self.config.worker_name}-manual")
+        resolved_id = worker_id or f"{self.config.worker_name}-manual"
+        supplied = credential if credential is not None else self._worker_credential_for(resolved_id)
+        self._authenticate_worker(resolved_id, supplied)
+        return self._run_once(resolved_id)
+
+    def _worker_credential_for(self, worker_id: str) -> str:
+        # Secrets are injected by the host process and are never persisted or logged.
+        credential = getattr(self, "_worker_credentials", {}).get(worker_id)
+        if credential is None:
+            raise RuntimeError("worker credential is not configured")
+        return credential
+
+    def _authenticate_worker(self, worker_id: str, credential: str) -> None:
+        expected = self._worker_credential_hashes.get(worker_id)
+        supplied = hashlib.sha256(credential.encode("utf-8")).hexdigest() if isinstance(credential, str) else ""
+        if expected is None or not hmac.compare_digest(expected, supplied):
+            raise PermissionError("worker authentication failed")
 
     def _worker_loop(self, worker_id: str) -> None:
+        self._authenticate_worker(worker_id, self._worker_credential_for(worker_id))
         logger.info("worker started worker_id=%s", worker_id)
         try:
             while not self._stop_event.is_set():
@@ -251,6 +301,7 @@ class WorkerRuntime:
             task_id=lease.task_id,
             worker_id=worker_id,
             lease_generation=lease.lease_generation,
+            _deadline_monotonic=time.monotonic() + self.config.handler_timeout_seconds,
         )
         with self._lock:
             self._active[lease.task_id] = context
@@ -265,7 +316,7 @@ class WorkerRuntime:
         heartbeat_thread.start()
 
         result: dict[str, Any] | None = None
-        failure: Exception | None = None
+        failure: BaseException | None = None
         try:
             result = handler(lease.payload, context)
             context.raise_if_cancelled()
@@ -273,7 +324,7 @@ class WorkerRuntime:
                 result = {}
             if not isinstance(result, dict):
                 raise TypeError("task handlers must return a dict or None")
-        except Exception as exc:
+        except BaseException as exc:
             failure = exc
             if not isinstance(exc, TaskCancelled):
                 logger.error("task handler failed task_id=%s worker_id=%s error_type=%s",
@@ -289,14 +340,27 @@ class WorkerRuntime:
             with self._lock:
                 self._active.pop(lease.task_id, None)
 
+        # Process-control exceptions must never be swallowed as task failures.
+        # Let the worker thread/process terminate; lease recovery will reconcile
+        # the still-running task after its lease expires.
+        if isinstance(failure, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+            raise failure
+
         if context.lease_lost:
             logger.warning("task result discarded after lease loss task_id=%s", lease.task_id)
+        elif isinstance(failure, TaskTimedOut):
+            self._record_failure(lease, context, "TaskTimedOut: configured execution deadline exceeded",
+                                 immediate=False, retryable=True, failure_code="TASK_TIMEOUT")
         elif isinstance(failure, TaskCancelled):
-            self._record_failure(lease, context, "TaskCancelled: cooperative cancellation requested", immediate=True)
+            self._record_failure(lease, context, "TaskCancelled: cooperative cancellation requested",
+                                 immediate=True, retryable=True, failure_code="TASK_CANCELLED")
         elif failure is not None:
             # Exception messages may contain credentials or request data.
             message = f"{type(failure).__name__}: handler raised an exception"
-            self._record_failure(lease, context, message, immediate=False)
+            retryable = isinstance(failure, Exception) and not isinstance(failure, NonRetryableTaskError)
+            code = "HANDLER_NON_RETRYABLE" if not retryable else "HANDLER_EXCEPTION"
+            self._record_failure(lease, context, message, immediate=False,
+                                 retryable=retryable, failure_code=code)
         else:
             try:
                 with self._session_factory.begin() as db:
@@ -322,6 +386,11 @@ class WorkerRuntime:
         stop_event: threading.Event,
     ) -> None:
         while not stop_event.wait(self.config.heartbeat_interval_seconds):
+            if context._deadline_monotonic is not None and time.monotonic() >= context._deadline_monotonic:
+                context._timeout_event.set()
+                context._cancel_event.set()
+                logger.warning("task handler deadline exceeded task_id=%s", lease.task_id)
+                return
             try:
                 with self._session_factory.begin() as db:
                     renewed = heartbeat_task(
@@ -364,6 +433,8 @@ class WorkerRuntime:
         message: str,
         *,
         immediate: bool,
+        retryable: bool = True,
+        failure_code: str = "HANDLER_EXCEPTION",
     ) -> None:
         if context.lease_lost:
             return
@@ -377,6 +448,8 @@ class WorkerRuntime:
                     lease_generation=lease.lease_generation,
                     error=message[:4000],
                     retry_delay_seconds=0.0 if immediate else None,
+                    retryable=retryable,
+                    failure_code=failure_code,
                 )
         except Exception as exc:
             logger.error("task failure state not committed task_id=%s error_type=%s",
