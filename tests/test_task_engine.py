@@ -187,11 +187,11 @@ def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, mo
     float("nan"), float("inf"), float("-inf"),
     {1: "non-string key"}, {"nested": {False: "non-string key"}},
     {"tuple": (1, 2)}, {"set": {1, 2}}, {"bytes": b"not-json"},
-    {"object": object()},
+    {"object": object()}, {"nul": "\\x00"}, {"\\x00": "nul key"},
 ])
 def test_enqueue_rejects_values_outside_strict_json(factory, bad_value):
     with factory.begin() as db:
-        with pytest.raises(ValueError, match="strict JSON|non-finite|non-string|non-JSON"):
+        with pytest.raises(ValueError, match="strict JSON|non-finite|non-string|non-JSON|NUL"):
             enqueue_task(db, task_type="strict-json", payload={"value": bad_value})
     with factory() as db:
         assert db.scalar(select(Task)) is None
