@@ -16,11 +16,16 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app_factory.persistence.models import AuditEvent, Task
+from app_factory.persistence.models import AuditEvent, DeadLetter, Task
 
 
 def utc_now(value: datetime | None = None) -> datetime:
-    return value or datetime.now(timezone.utc)
+    """Return an aware UTC datetime; naive inputs are interpreted as UTC."""
+    if value is None:
+        return datetime.now(timezone.utc)
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def canonical_payload_hash(payload: dict) -> str:
@@ -54,6 +59,16 @@ class TaskLease:
     lease_token: str
     lease_generation: int
     lease_expires_at: datetime
+
+
+def _dead_letter(db: Session, *, task: Task, failure_code: str, summary: str, actor_id: str, now: datetime) -> None:
+    existing = db.scalar(select(DeadLetter).where(DeadLetter.task_id == task.id))
+    if existing is None:
+        db.add(DeadLetter(task_id=task.id, failure_code=failure_code,
+                          error_summary=summary[:1000], attempts=task.attempts,
+                          quarantined_at=now, status="quarantined"))
+        _audit(db, actor_id=actor_id, action="task.dead_letter", task=task,
+               details={"failure_code": failure_code, "attempts": task.attempts})
 
 
 def _audit(db: Session, *, actor_id: str, action: str, task: Task, details: dict | None = None) -> None:
@@ -120,8 +135,14 @@ def recover_expired_tasks(db: Session, *, now: datetime | None = None, limit: in
         task.status = "cancelled" if task.cancel_requested_at else ("queued" if task.attempts < task.max_attempts else "failed")
         if task.status == "cancelled":
             task.cancelled_at = current
-        task.available_at = current
+        task.available_at = (current + timedelta(seconds=calculate_retry_delay(task.attempts))
+                             if task.status == "queued" else current)
         task.error = task.error or "worker lease expired"
+        task.failure_code = None if task.status == "cancelled" else "LEASE_EXPIRED"
+        if task.status == "failed":
+            _dead_letter(db, task=task, failure_code="LEASE_EXPIRED",
+                         summary="worker lease expired after maximum attempts",
+                         actor_id=actor_id, now=current)
         task.claimed_by = None
         task.lease_token_hash = None
         task.lease_expires_at = None
@@ -193,11 +214,18 @@ def heartbeat_task(db: Session, task_id: str, worker_id: str, lease_token: str,
 
 def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
                 lease_generation: int, result: dict | None = None, error: str | None = None,
-                retry_delay_seconds: float | None = None, now: datetime | None = None) -> str:
+                retry_delay_seconds: float | None = None, retryable: bool = True,
+                failure_code: str = "HANDLER_ERROR", now: datetime | None = None) -> str:
     if not worker_id or not lease_token or lease_generation < 1:
         raise ValueError("valid worker_id, lease_token and lease_generation are required")
     if result is not None and not isinstance(result, dict):
         raise ValueError("result must be a JSON object")
+    if not isinstance(retryable, bool):
+        raise ValueError("retryable must be a boolean")
+    if not isinstance(failure_code, str) or not __import__("re").fullmatch(r"[A-Z0-9_.-]{1,80}", failure_code):
+        raise ValueError("failure_code must be a safe uppercase code (1..80 characters)")
+    if error is not None and not isinstance(error, str):
+        raise ValueError("error must be a string or None")
     current = utc_now(now)
     values: dict = {"claimed_by": None, "lease_token_hash": None,
                     "lease_expires_at": None, "heartbeat_at": None, "updated_at": current}
@@ -207,10 +235,12 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
     if task.cancel_requested_at is not None:
         values.update(status="cancelled", cancelled_at=current, error=None)
         outcome = "cancelled"
-    elif error:
+    elif error is not None:
         delay = calculate_retry_delay(task.attempts) if retry_delay_seconds is None else max(0.0, min(float(retry_delay_seconds), 86400.0))
-        values.update(status="queued" if task.attempts < task.max_attempts else "failed",
-                      error=error[:4000], available_at=current + timedelta(seconds=delay))
+        can_retry = retryable and task.attempts < task.max_attempts
+        values.update(status="queued" if can_retry else "failed",
+                      error=error[:4000], failure_code=failure_code,
+                      available_at=current + timedelta(seconds=delay) if can_retry else current)
         outcome = values["status"]
     else:
         values.update(status="completed", result=result or {}, error=None)
@@ -224,8 +254,12 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
         raise ValueError("task lease is lost, expired, or fenced by a newer worker")
     task = db.get(Task, task_id)
     assert task is not None
+    if outcome == "failed":
+        _dead_letter(db, task=task, failure_code=failure_code,
+                     summary=error or failure_code, actor_id=worker_id, now=current)
     _audit(db, actor_id=worker_id, action="task.lease.finish", task=task,
-           details={"lease_generation": lease_generation, "outcome": outcome})
+           details={"lease_generation": lease_generation, "outcome": outcome,
+                    "failure_code": failure_code if error is not None else None})
     db.flush()
     return outcome
 
