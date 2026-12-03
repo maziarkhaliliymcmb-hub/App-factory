@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
+from typing import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -16,8 +17,10 @@ from sqlalchemy.orm import Session
 from app_factory.persistence.models import (
     AuditEvent, Task, WorkflowDefinition, WorkflowNodeRun, WorkflowRun,
 )
-from app_factory.task_engine import cancel_task, enqueue_task, utc_now
-from app_factory.workflows.dag import ValidatedDAG
+from app_factory.task_engine import (
+    cancel_task, canonical_payload_hash, enqueue_task, utc_now,
+)
+from app_factory.workflows.dag import ValidatedDAG, validate_workflow_definition
 
 
 _TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
@@ -38,26 +41,81 @@ def _validate_actor(actor_id: str) -> None:
         raise ValueError("actor_id must contain 1..160 characters")
 
 
-def register_workflow_definition(
-    db: Session, validated: ValidatedDAG, *, created_by: str,
-) -> WorkflowDefinition:
-    """Persist a validated definition; an existing version cannot be mutated."""
-    _validate_actor(created_by)
-    spec = validated.definition
+
+def _definition_content_digest(spec: dict) -> str:
     try:
         encoded = json.dumps(
             spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False,
         ).encode("utf-8")
     except (TypeError, ValueError) as exc:
-        raise ValueError("workflow definition is not canonical JSON") from exc
-    if hashlib.sha256(encoded).hexdigest() != validated.definition_digest:
+        raise RuntimeError("stored workflow definition is not canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _assert_definition_integrity(definition: WorkflowDefinition) -> None:
+    if _definition_content_digest(definition.definition) != definition.definition_digest:
+        raise RuntimeError("stored workflow definition content does not match its digest")
+
+
+def _assert_node_snapshots(
+    definition: WorkflowDefinition, nodes: list[WorkflowNodeRun],
+) -> dict[str, dict]:
+    specs = {node["id"]: node for node in definition.definition["nodes"]}
+    incoming: dict[str, list[str]] = {node_id: [] for node_id in specs}
+    for edge in definition.definition["edges"]:
+        incoming[edge["to"]].append(edge["from"])
+    if {node.node_id for node in nodes} != set(specs):
+        raise RuntimeError("workflow node records do not match the pinned definition")
+    for node in nodes:
+        spec = specs[node.node_id]
+        if (node.task_type != spec["task_type"] or node.payload != spec["payload"]
+                or node.dependencies != sorted(incoming[node.node_id])):
+            raise RuntimeError(f"workflow node {node.node_id} differs from its pinned definition")
+        if node.status in {"queued", "running", "succeeded", "failed"} and node.task_id is None:
+            raise RuntimeError(f"workflow node {node.node_id} has an execution state without a Task")
+        if node.status in {"pending", "skipped"} and node.task_id is not None:
+            raise RuntimeError(f"{node.status} workflow node {node.node_id} unexpectedly references a Task")
+    return specs
+
+
+def _assert_task_matches_node(
+    task: Task, run: WorkflowRun, node: WorkflowNodeRun, node_spec: dict,
+) -> None:
+    expected_payload_hash = canonical_payload_hash(node.payload)
+    if (
+        task.run_id != run.id
+        or task.task_type != node.task_type
+        or task.payload != node.payload
+        or task.payload_hash != expected_payload_hash
+        or task.idempotency_key != _node_task_key(run, node.node_id)
+        or task.max_attempts != node_spec["max_attempts"]
+    ):
+        raise RuntimeError(
+            f"Task {task.id} does not match workflow run {run.id} node {node.node_id}"
+        )
+
+
+def register_workflow_definition(
+    db: Session, validated: ValidatedDAG, *, created_by: str,
+    registered_task_types: Iterable[str],
+) -> WorkflowDefinition:
+    """Revalidate against the host registry and persist an immutable version."""
+    _validate_actor(created_by)
+    verified = validate_workflow_definition(
+        validated.definition, registered_task_types=registered_task_types,
+    )
+    if verified.definition_digest != validated.definition_digest:
+        raise ValueError("validated workflow definition digest does not match its content")
+    spec = verified.definition
+    if _definition_content_digest(spec) != validated.definition_digest:
         raise ValueError("validated workflow definition digest does not match its content")
     existing = db.scalar(select(WorkflowDefinition).where(
         WorkflowDefinition.workflow_type == spec["workflow_type"],
         WorkflowDefinition.definition_version == spec["definition_version"],
     ))
     if existing is not None:
+        _assert_definition_integrity(existing)
         if existing.definition_digest != validated.definition_digest:
             raise ValueError("workflow definition version already exists with a different digest")
         return existing
@@ -79,7 +137,10 @@ def register_workflow_definition(
             WorkflowDefinition.workflow_type == spec["workflow_type"],
             WorkflowDefinition.definition_version == spec["definition_version"],
         ))
-        if existing is None or existing.definition_digest != validated.definition_digest:
+        if existing is None:
+            raise ValueError("workflow definition version registration conflict")
+        _assert_definition_integrity(existing)
+        if existing.definition_digest != validated.definition_digest:
             raise ValueError("workflow definition version was concurrently registered with a different digest")
         return existing
 
@@ -112,6 +173,7 @@ def create_workflow_run(
     ))
     if definition is None:
         raise ValueError("workflow definition version is not registered")
+    _assert_definition_integrity(definition)
 
     concurrency = definition.definition["max_concurrency"] if max_concurrency is None else max_concurrency
     if (not isinstance(concurrency, int) or isinstance(concurrency, bool)
@@ -157,6 +219,8 @@ def create_workflow_run(
         ))
         if existing is None or existing.definition_digest != definition.definition_digest:
             raise ValueError("workflow run idempotency key conflicts with another run")
+        if existing.max_concurrency != concurrency:
+            raise ValueError("workflow run idempotency key is bound to a different concurrency limit")
         return existing
 
     _audit(db, actor_id=created_by, action="workflow.run.create",
@@ -170,24 +234,31 @@ def create_workflow_run(
     return run
 
 
-def _reconcile_nodes(db: Session, *, nodes: list[WorkflowNodeRun],
+def _reconcile_nodes(db: Session, *, run: WorkflowRun,
+                     nodes: list[WorkflowNodeRun], definition_nodes: dict[str, dict],
                      actor_id: str, now: datetime) -> None:
     task_ids = [node.task_id for node in nodes if node.task_id]
     if not task_ids:
         return
     tasks = {task.id: task for task in db.scalars(
-        select(Task).where(Task.id.in_(task_ids))
+        select(Task).where(Task.id.in_(task_ids)).with_for_update()
     ).all()}
+    projections: list[tuple[WorkflowNodeRun, Task, str]] = []
     for node in nodes:
         if not node.task_id:
             continue
         task = tasks.get(node.task_id)
         if task is None:
             raise RuntimeError(f"workflow node {node.node_id} references a missing Task")
+        _assert_task_matches_node(task, run, node, definition_nodes[node.node_id])
         projected = (task.status if task.status in _ACTIVE_NODE_STATES
                      else _TERMINAL_TASK_TO_NODE.get(task.status))
         if projected is None:
             raise RuntimeError(f"unsupported Task status {task.status!r} for workflow reconciliation")
+        projections.append((node, task, projected))
+
+    # Validate every link before mutating any node projection.
+    for node, task, projected in projections:
         if node.status != projected:
             previous = node.status
             node.status = projected
@@ -257,7 +328,8 @@ def _node_task_key(run: WorkflowRun, node_id: str) -> str:
 
 
 def dispatch_ready(
-    db: Session, run_id: str, *, actor_id: str, limit: int = 32,
+    db: Session, run_id: str, *, actor_id: str,
+    registered_task_types: Iterable[str], limit: int = 32,
     now: datetime | None = None,
 ) -> int:
     """Enqueue up to limit dependency-ready nodes; never execute them."""
@@ -276,6 +348,7 @@ def dispatch_ready(
     definition = db.get(WorkflowDefinition, run.definition_id)
     if definition is None or definition.definition_digest != run.definition_digest:
         raise RuntimeError("workflow run definition digest no longer matches its pinned definition")
+    _assert_definition_integrity(definition)
 
     nodes = db.scalars(
         select(WorkflowNodeRun)
@@ -283,7 +356,19 @@ def dispatch_ready(
         .order_by(WorkflowNodeRun.node_id.asc())
         .with_for_update()
     ).all()
-    _reconcile_nodes(db, nodes=nodes, actor_id=actor_id, now=current)
+    definition_nodes = _assert_node_snapshots(definition, nodes)
+    registered = set(registered_task_types)
+    missing_task_types = {
+        spec["task_type"] for spec in definition_nodes.values()
+    } - registered
+    if missing_task_types:
+        raise ValueError(
+            f"workflow contains task types not registered by this runtime: {sorted(missing_task_types)}"
+        )
+    _reconcile_nodes(
+        db, run=run, nodes=nodes, definition_nodes=definition_nodes,
+        actor_id=actor_id, now=current,
+    )
     _propagate_failed_branches(db, nodes=nodes, actor_id=actor_id, now=current)
 
     dispatched = 0
@@ -291,7 +376,6 @@ def dispatch_ready(
         active_count = sum(node.status in _ACTIVE_NODE_STATES for node in nodes)
         available_slots = max(0, run.max_concurrency - active_count)
         budget = min(limit, available_slots)
-        definition_nodes = {node["id"]: node for node in definition.definition["nodes"]}
         by_id = {node.node_id: node for node in nodes}
         eligible = [
             node for node in nodes
@@ -305,6 +389,7 @@ def dispatch_ready(
                 max_attempts=node_spec["max_attempts"],
                 idempotency_key=_node_task_key(run, node.node_id), actor_id=actor_id,
             )
+            _assert_task_matches_node(task, run, node, node_spec)
             node.task_id = task.id
             node.status = (task.status if task.status in _ACTIVE_NODE_STATES
                            else _TERMINAL_TASK_TO_NODE[task.status])
@@ -337,14 +422,31 @@ def cancel_workflow_run(
         return run.status
 
     previous = run.status
-    run.status = "cancel_requested"
-    run.cancel_requested_at = run.cancel_requested_at or current
+    definition = db.get(WorkflowDefinition, run.definition_id)
+    if definition is None or definition.definition_digest != run.definition_digest:
+        raise RuntimeError("workflow run definition digest no longer matches its pinned definition")
+    _assert_definition_integrity(definition)
     nodes = db.scalars(
         select(WorkflowNodeRun)
         .where(WorkflowNodeRun.workflow_run_id == run.id)
         .order_by(WorkflowNodeRun.node_id.asc())
         .with_for_update()
     ).all()
+    definition_nodes = _assert_node_snapshots(definition, nodes)
+    task_ids = [node.task_id for node in nodes if node.task_id]
+    tasks = {task.id: task for task in db.scalars(
+        select(Task).where(Task.id.in_(task_ids)).with_for_update()
+    ).all()} if task_ids else {}
+    for node in nodes:
+        if node.task_id:
+            task = tasks.get(node.task_id)
+            if task is None:
+                raise RuntimeError(f"workflow node {node.node_id} references a missing Task")
+            _assert_task_matches_node(task, run, node, definition_nodes[node.node_id])
+
+    # No workflow or Task state is mutated until all persisted links are validated.
+    run.status = "cancel_requested"
+    run.cancel_requested_at = run.cancel_requested_at or current
     for node in nodes:
         if node.status == "pending":
             node.status = "cancelled"

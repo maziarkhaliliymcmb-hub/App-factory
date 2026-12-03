@@ -51,7 +51,7 @@ def _make_run(sessions, workflow_type, *, node_count=3, max_concurrency=2):
         registered_task_types={"dag-concurrency-proof"},
     )
     with sessions.begin() as db:
-        register_workflow_definition(db, validated, created_by="postgres-test")
+        register_workflow_definition(db, validated, created_by="postgres-test", registered_task_types={"dag-concurrency-proof"})
         run = create_workflow_run(
             db, workflow_type=workflow_type, definition_version=1,
             idempotency_key=f"run:{workflow_type}", created_by="postgres-test",
@@ -129,7 +129,7 @@ def test_concurrent_dag_dispatchers_materialize_each_node_once():
         def dispatch(actor):
             barrier.wait()
             with sessions.begin() as db:
-                return dispatch_ready(db, run_id, actor_id=actor, limit=10)
+                return dispatch_ready(db, run_id, registered_task_types={"dag-concurrency-proof"}, actor_id=actor, limit=10)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(dispatch, ["dispatcher-a", "dispatcher-b"]))
@@ -161,7 +161,7 @@ def test_workflow_cancel_racing_dispatch_never_leaves_new_queued_tasks():
         def dispatch():
             barrier.wait()
             with sessions.begin() as db:
-                return dispatch_ready(db, run_id, actor_id="dispatcher", limit=10)
+                return dispatch_ready(db, run_id, registered_task_types={"dag-concurrency-proof"}, actor_id="dispatcher", limit=10)
 
         def cancel():
             barrier.wait()
@@ -194,7 +194,7 @@ def test_workflow_cancel_racing_task_completion_reconciles_to_one_terminal_state
     try:
         run_id = _make_run(sessions, workflow_type, node_count=1, max_concurrency=1)
         with sessions.begin() as db:
-            assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+            assert dispatch_ready(db, run_id, registered_task_types={"dag-concurrency-proof"}, actor_id="dispatcher") == 1
         with sessions.begin() as db:
             lease = claim_next_task(
                 db, "worker-race", lease_seconds=60, task_type="dag-concurrency-proof"
@@ -225,7 +225,7 @@ def test_workflow_cancel_racing_task_completion_reconciles_to_one_terminal_state
             cancel_future.result()
 
         with sessions.begin() as db:
-            dispatch_ready(db, run_id, actor_id="reconciler")
+            dispatch_ready(db, run_id, registered_task_types={"dag-concurrency-proof"}, actor_id="reconciler")
         with sessions() as db:
             run = db.get(WorkflowRun, run_id)
             node = db.scalar(select(WorkflowNodeRun).where(
