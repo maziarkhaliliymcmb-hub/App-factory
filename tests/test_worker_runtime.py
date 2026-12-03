@@ -303,3 +303,23 @@ def test_handler_timeout_is_cooperative_and_fences_result(factory):
         task = db.get(Task, task_id)
         assert task.status == "queued"
         assert task.result == {}
+
+
+
+def test_process_control_exception_is_not_swallowed(factory):
+    task_id = enqueue(factory)
+
+    def interrupted(_payload, _context):
+        raise KeyboardInterrupt()
+
+    runtime = WorkerRuntime(
+        factory,
+        {"echo": interrupted},
+        WorkerRuntimeConfig(enabled=True),
+        worker_credentials={"interrupt-worker": "interrupt-worker-secret-001"},
+    )
+    with pytest.raises(KeyboardInterrupt):
+        runtime.run_once("interrupt-worker", credential="interrupt-worker-secret-001")
+    with factory() as db:
+        # The lease remains durable; normal expiry recovery reconciles it.
+        assert db.get(Task, task_id).status == "running"
