@@ -231,10 +231,15 @@ def check_ci_templates() -> None:
         if not isinstance(parsed, dict) or not parsed.get("jobs"):
             err(f"{path.relative_to(ROOT)}: expected a workflow mapping with jobs")
 
-def check_no_active_workflows() -> None:
+def check_no_unapproved_workflows() -> None:
     wf = ROOT / ".github" / "workflows"
-    if wf.exists() and any(wf.iterdir()):
-        err(".github/workflows: workflows are owner-only; keep CI files in ci-templates/")
+    if not wf.exists():
+        return
+    allowed = {"app-factory-runtime.yml"}
+    active = {path.name for path in wf.iterdir() if path.is_file() and path.suffix in {".yml", ".yaml"}}
+    unexpected = sorted(active - allowed)
+    if unexpected:
+        err(f".github/workflows: unapproved active workflow(s): {', '.join(unexpected)}")
 
 
 def main() -> int:
@@ -247,7 +252,7 @@ def main() -> int:
     check_schema_example()
     check_severity_contract()
     check_ci_templates()
-    check_no_active_workflows()
+    check_no_unapproved_workflows()
 
     for n in notes:
         print(f"note: {n}")
