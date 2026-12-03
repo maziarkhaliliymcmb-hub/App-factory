@@ -259,6 +259,8 @@ def check_no_unapproved_workflows() -> None:
     if not isinstance(workflow, dict):
         err(".github/workflows/app-factory-runtime.yml: workflow must be a mapping")
         return
+    if set(workflow) != {"name", "permissions", "on", "jobs"}:
+        err(".github/workflows/app-factory-runtime.yml: unexpected top-level workflow keys")
     if workflow.get("name") != "App Factory Runtime":
         err(".github/workflows/app-factory-runtime.yml: unexpected workflow name")
     if workflow.get("permissions") != {"contents": "read"}:
@@ -273,6 +275,11 @@ def check_no_unapproved_workflows() -> None:
         return
 
     allowed_actions = {"actions/checkout@v4", "actions/setup-python@v5"}
+    expected_job_keys = {
+        "unit": {"runs-on", "steps"},
+        "postgres-concurrency": {"runs-on", "services", "steps"},
+    }
+    allowed_step_keys = {"uses", "with", "run", "name", "env"}
     allowed_commands = {
         "python -m pip install -r requirements-dev.txt -c constraints-ci.txt",
         "alembic upgrade head",
@@ -281,7 +288,10 @@ def check_no_unapproved_workflows() -> None:
         "python -m pytest -q tests/test_postgres_concurrency.py",
     }
     for job_name, job in jobs.items():
-        if not isinstance(job, dict) or job.get("runs-on") != "ubuntu-latest":
+        if not isinstance(job, dict) or set(job) != expected_job_keys[job_name]:
+            err(f".github/workflows/app-factory-runtime.yml: {job_name} has unexpected job configuration")
+            continue
+        if job.get("runs-on") != "ubuntu-latest":
             err(f".github/workflows/app-factory-runtime.yml: {job_name} must run on ubuntu-latest")
             continue
         steps = job.get("steps")
@@ -293,16 +303,40 @@ def check_no_unapproved_workflows() -> None:
             if not isinstance(step, dict):
                 err(f"{where} must be a mapping")
                 continue
+            if set(step) - allowed_step_keys:
+                err(f"{where} contains unsupported step configuration")
             if "uses" in step and step["uses"] not in allowed_actions:
                 err(f"{where} uses an action outside the allowlist")
+            if "uses" in step and "run" in step:
+                err(f"{where} cannot combine uses and run")
             if "run" in step and step["run"] not in allowed_commands:
                 err(f"{where} runs a command outside the allowlist")
             if "uses" not in step and "run" not in step:
                 err(f"{where} must declare an allowlisted action or command")
+            if "with" in step and (
+                step.get("uses") != "actions/setup-python@v5"
+                or step["with"] != {"python-version": "3.12"}
+            ):
+                err(f"{where} has unsupported action inputs")
+            if "env" in step and step["env"] not in (
+                {"APP_FACTORY_DATABASE_URL": "sqlite:///./ci_app_factory.db"},
+                {"APP_FACTORY_DATABASE_URL": "postgresql+psycopg://appfactory:appfactory@localhost:5432/appfactory_test"},
+            ):
+                err(f"{where} has unsupported environment variables")
     services = jobs["postgres-concurrency"].get("services", {})
     postgres = services.get("postgres", {}) if isinstance(services, dict) else {}
-    if not isinstance(postgres, dict) or postgres.get("image") != "postgres:16":
-        err(".github/workflows/app-factory-runtime.yml: postgres-concurrency must use only the postgres:16 service")
+    expected_postgres = {
+        "image": "postgres:16",
+        "env": {
+            "POSTGRES_USER": "appfactory",
+            "POSTGRES_PASSWORD": "appfactory",
+            "POSTGRES_DB": "appfactory_test",
+        },
+        "ports": ["5432:5432"],
+        "options": '--health-cmd "pg_isready -U appfactory -d appfactory_test" --health-interval 10s --health-timeout 5s --health-retries 5',
+    }
+    if postgres != expected_postgres:
+        err(".github/workflows/app-factory-runtime.yml: postgres service configuration differs from the disposable test database policy")
 
 
 def main() -> int:
