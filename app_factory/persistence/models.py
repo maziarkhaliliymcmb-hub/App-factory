@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, Text, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app_factory.persistence.base import Base
@@ -136,5 +136,75 @@ class OutboxMessage(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error_code: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class WorkflowDefinition(Base):
+    """Immutable-by-contract, versioned DAG definition."""
+    __tablename__ = "af_workflow_definitions"
+    __table_args__ = (
+        UniqueConstraint("workflow_type", "definition_version", name="uq_af_workflow_definition_version"),
+        CheckConstraint("definition_version >= 1", name="ck_af_workflow_definition_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workflow_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    definition_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(20), nullable=False)
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    definition_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class WorkflowRun(Base):
+    """Durable execution instance pinned to one immutable definition digest."""
+    __tablename__ = "af_workflow_runs"
+    __table_args__ = (
+        UniqueConstraint("definition_id", "idempotency_key", name="uq_af_workflow_run_idempotency"),
+        CheckConstraint("status IN ('created','running','succeeded','failed','cancel_requested','cancelled')",
+                        name="ck_af_workflow_run_status"),
+        CheckConstraint("max_concurrency BETWEEN 1 AND 32", name="ck_af_workflow_run_concurrency"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    definition_id: Mapped[str] = mapped_column(
+        ForeignKey("af_workflow_definitions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    definition_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="created", index=True)
+    max_concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class WorkflowNodeRun(Base):
+    """Durable projection for one logical node in a WorkflowRun."""
+    __tablename__ = "af_workflow_node_runs"
+    __table_args__ = (
+        UniqueConstraint("workflow_run_id", "node_id", name="uq_af_workflow_node_run"),
+        UniqueConstraint("task_id", name="uq_af_workflow_node_task"),
+        CheckConstraint("status IN ('pending','queued','running','succeeded','failed','skipped','cancelled')",
+                        name="ck_af_workflow_node_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workflow_run_id: Mapped[str] = mapped_column(
+        ForeignKey("af_workflow_runs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    node_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    task_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    dependencies: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("af_tasks.id", ondelete="RESTRICT"), nullable=True
+    )
+    failure_ancestor_node_id: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
