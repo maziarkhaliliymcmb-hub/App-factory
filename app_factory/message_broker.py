@@ -122,7 +122,7 @@ class DatabaseTaskBroker:
 
     def claim(
         self, db: Session, worker_id: str, *, lease_seconds: int = 60,
-        message_type: str | None = None,
+        message_type: str,
     ) -> MessageDelivery | None:
         broker_task_type = _broker_task_type(message_type)
         lease: TaskLease | None = claim_next_task(
