@@ -58,7 +58,7 @@ def test_claim_heartbeat_completion_and_token_hash(factory):
 def test_expired_lease_recovery_fences_stale_worker(factory):
     start = datetime(2026, 12, 3, tzinfo=timezone.utc)
     with factory.begin() as db:
-        enqueue_task(db, task_type="unit", payload={}, max_attempts=3)
+        enqueue_task(db, task_type="unit", payload={}, max_attempts=3, available_at=start)
     with factory.begin() as db:
         old = claim_next_task(db, "worker-old", lease_seconds=5, now=start)
     with factory.begin() as db:
@@ -76,7 +76,7 @@ def test_expired_lease_recovery_fences_stale_worker(factory):
 def test_retry_is_bounded_and_attempt_exhaustion_is_terminal(factory):
     start = datetime(2026, 12, 3, tzinfo=timezone.utc)
     with factory.begin() as db:
-        task = enqueue_task(db, task_type="unit", payload={}, max_attempts=1)
+        task = enqueue_task(db, task_type="unit", payload={}, max_attempts=1, available_at=start)
         task_id = task.id
     with factory.begin() as db:
         lease = claim_next_task(db, "worker", now=start, lease_seconds=5)
