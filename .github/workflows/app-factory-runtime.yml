@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements-dev.txt -c constraints-ci.txt -c constraints-ci.txt
+      - run: python -m pip install -r requirements-dev.txt -c constraints-ci.txt
       - name: Verify SQLite migration
         env:
           APP_FACTORY_DATABASE_URL: sqlite:///./ci_app_factory.db
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt -c constraints-ci.txt
       - name: Verify PostgreSQL migrations
         env:
           APP_FACTORY_DATABASE_URL: postgresql+psycopg://appfactory:appfactory@localhost:5432/appfactory_test
