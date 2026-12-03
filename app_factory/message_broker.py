@@ -6,6 +6,7 @@ transaction. Delivery is at-least-once and must be handled idempotently.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -106,7 +107,7 @@ class DatabaseTaskBroker:
             project_id=envelope.project_id,
             run_id=envelope.run_id,
             priority=envelope.priority,
-            idempotency_key=f"message:{envelope.message_id}",
+            idempotency_key="message:" + hashlib.sha256(envelope.message_id.encode("utf-8")).hexdigest(),
             available_at=envelope.available_at,
             actor_id=actor_id,
         )
