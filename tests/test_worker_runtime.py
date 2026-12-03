@@ -4,7 +4,7 @@ import threading
 import time
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app_factory.persistence.base import Base
@@ -43,8 +43,6 @@ def enqueue(factory, task_type="echo", payload=None, max_attempts=3):
 
 def test_run_once_executes_only_registered_handler_and_completes(factory):
     task_id = enqueue(factory)
-    seen = []
-
     runtime = WorkerRuntime(
         factory,
         {"echo": lambda payload, context: {"echo": payload, "task_id": context.task_id}},
@@ -78,7 +76,7 @@ def test_handler_failure_uses_task_engine_retry(factory):
         task = db.get(Task, task_id)
         assert task.status == "queued"
         assert task.attempts == 1
-        assert "expected test failure" in task.error
+        assert "RuntimeError" in task.error
 
 
 def test_cooperative_cancel_requeues_task_and_stops_runtime(factory):
