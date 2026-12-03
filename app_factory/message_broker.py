@@ -54,6 +54,7 @@ class MessageEnvelope:
 class MessageDelivery:
     """A message plus the exact lease required to acknowledge its delivery."""
 
+    task_id: str
     message_id: str
     message_type: str
     payload: dict
@@ -137,6 +138,7 @@ class DatabaseTaskBroker:
             )
             return None
         return MessageDelivery(
+            task_id=lease.task_id,
             message_id=payload["message_id"],
             message_type=lease.task_type,
             payload=payload["body"],
@@ -175,12 +177,7 @@ class DatabaseTaskBroker:
 
 
 def delivery_task_id(delivery: MessageDelivery) -> str:
-    """Resolve the Task Engine identifier without exposing it in message payloads.
-
-    MessageDelivery intentionally carries the durable task ID as a distinct
-    field so message IDs remain stable across broker implementations.
-    """
-    task_id = getattr(delivery, "task_id", None)
-    if not isinstance(task_id, str) or not task_id:
+    """Return the Task Engine identifier carried separately from message_id."""
+    if not isinstance(delivery.task_id, str) or not delivery.task_id:
         raise ValueError("delivery is missing its durable task_id")
-    return task_id
+    return delivery.task_id
