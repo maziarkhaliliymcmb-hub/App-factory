@@ -236,3 +236,37 @@ def test_dispatch_rejects_missing_run_and_invalid_limit(factory):
             dispatch_ready(db, "missing", actor_id="dispatcher")
         with pytest.raises(ValueError, match="limit"):
             dispatch_ready(db, "missing", actor_id="dispatcher", limit=0)
+
+
+def test_run_idempotency_rejects_changed_concurrency_limit(factory):
+    validated = make_definition(
+        [{"id": "a", "task_type": "build", "payload": {}}], [], max_concurrency=2
+    )
+    with factory.begin() as db:
+        register_workflow_definition(db, validated, created_by="owner")
+        create_workflow_run(
+            db, workflow_type="test.pipeline", definition_version=1,
+            idempotency_key="fixed", created_by="owner", max_concurrency=1,
+        )
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="different concurrency"):
+            create_workflow_run(
+                db, workflow_type="test.pipeline", definition_version=1,
+                idempotency_key="fixed", created_by="owner", max_concurrency=2,
+            )
+
+
+def test_registration_rejects_forged_validated_digest(factory):
+    from app_factory.workflows.dag import ValidatedDAG
+
+    validated = make_definition(
+        [{"id": "a", "task_type": "build", "payload": {}}], []
+    )
+    forged = ValidatedDAG(
+        definition=validated.definition,
+        definition_digest="0" * 64,
+        topological_order=validated.topological_order,
+    )
+    with factory.begin() as db:
+        with pytest.raises(ValueError, match="digest"):
+            register_workflow_definition(db, forged, created_by="owner")
