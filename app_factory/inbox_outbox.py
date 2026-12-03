@@ -54,6 +54,14 @@ def accept_inbound(
         raise ValueError("payload must be a JSON object")
     digest = _hash({"task_type": task_type, "payload": payload,
                     "project_id": project_id, "run_id": run_id})
+    existing = db.scalar(select(InboxMessage).where(
+        InboxMessage.source == source,
+        InboxMessage.external_message_id == external_message_id,
+    ))
+    if existing is not None:
+        if existing.payload_hash != digest:
+            raise ValueError("inbound message key is already bound to different content or routing")
+        return existing.task_id, False
     key = "inbox:" + hashlib.sha256(f"{source}:{external_message_id}".encode()).hexdigest()
     task = enqueue_task(db, task_type=task_type, payload=payload, project_id=project_id,
                         run_id=run_id, idempotency_key=key, actor_id=actor_id)
