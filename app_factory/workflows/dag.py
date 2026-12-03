@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -34,6 +35,19 @@ class ValidatedDAG:
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_json_value(value: Any) -> bool:
+    if value is None or isinstance(value, (str, bool, int)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(_is_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_json_value(item)
+                   for key, item in value.items())
+    return False
 
 
 def validate_workflow_definition(
@@ -110,8 +124,8 @@ def validate_workflow_definition(
             raise ValueError(f"invalid task_type for node {node_id}")
         if task_type not in registered:
             raise ValueError(f"unregistered task_type for node {node_id}: {task_type}")
-        if not isinstance(payload, dict):
-            raise ValueError(f"payload for node {node_id} must be a JSON object")
+        if not isinstance(payload, dict) or not _is_json_value(payload):
+            raise ValueError(f"payload for node {node_id} must be a strict JSON object")
         if not _is_int(attempts) or not 1 <= attempts <= 20:
             raise ValueError(f"max_attempts for node {node_id} must be between 1 and 20")
         normalized_nodes.append({
