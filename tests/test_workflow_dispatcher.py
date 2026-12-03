@@ -282,3 +282,65 @@ def test_cancel_after_all_tasks_complete_does_not_overwrite_success(factory):
         assert cancel_workflow_run(db, run_id, actor_id="owner") == "succeeded"
     with factory() as db:
         assert db.get(WorkflowRun, run_id).status == "succeeded"
+
+
+def test_dispatch_rejects_tampered_pinned_definition(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
+    run_id, definition_id = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        definition = db.get(WorkflowDefinition, definition_id)
+        changed = dict(definition.definition)
+        changed_nodes = [dict(node) for node in changed["nodes"]]
+        changed_nodes[0]["payload"] = {"safe": False}
+        changed["nodes"] = changed_nodes
+        definition.definition = changed
+    with factory.begin() as db:
+        with pytest.raises(RuntimeError, match="does not match its digest"):
+            dispatch_ready(db, run_id, actor_id="dispatcher")
+
+
+def test_dispatch_rejects_tampered_node_snapshot(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
+    run_id, _ = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        node = db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.workflow_run_id == run_id
+        ))
+        node.payload = {"safe": False}
+    with factory.begin() as db:
+        with pytest.raises(RuntimeError, match="differs from its pinned definition"):
+            dispatch_ready(db, run_id, actor_id="dispatcher")
+
+
+def test_dispatch_rejects_task_link_to_a_different_run(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
+    run_id, _ = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        node = db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.workflow_run_id == run_id
+        ))
+        task = db.get(Task, node.task_id)
+        task.run_id = "foreign-run"
+    with factory.begin() as db:
+        with pytest.raises(RuntimeError, match="does not match workflow run"):
+            dispatch_ready(db, run_id, actor_id="dispatcher")
+
+
+def test_cancel_rejects_foreign_task_link_without_cancelling_foreign_task(factory):
+    nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
+    run_id, _ = setup_run(factory, nodes, [])
+    with factory.begin() as db:
+        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        node = db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.workflow_run_id == run_id
+        ))
+        task = db.get(Task, node.task_id)
+        task.run_id = "foreign-run"
+        task_id = task.id
+    with factory.begin() as db:
+        with pytest.raises(RuntimeError, match="does not match workflow run"):
+            cancel_workflow_run(db, run_id, actor_id="owner")
+    with factory() as db:
+        assert db.get(Task, task_id).status == "queued"
+        assert db.get(WorkflowRun, run_id).status == "running"
