@@ -189,3 +189,25 @@ def test_outbox_expired_lease_at_attempt_limit_becomes_terminal(factory):
         assert row.claimed_by is None
         assert row.lease_token_hash is None
         assert row.lease_expires_at is None
+
+
+@pytest.mark.parametrize("bad_payload", [
+    {"nested": float("nan")},
+    {"nested": float("inf")},
+    {"nested": {7: "non-string key"}},
+    {"nested": (1, 2)},
+    {"nested": {1, 2}},
+])
+def test_inbox_and_outbox_reject_non_strict_json_before_persisting(factory, bad_payload):
+    with factory.begin() as db:
+        with pytest.raises(ValueError):
+            accept_inbound(db, source="strict", external_message_id="bad-1",
+                           task_type="strict.inbound", payload=bad_payload)
+    with factory.begin() as db:
+        with pytest.raises(ValueError):
+            enqueue_outbound(db, destination="strict", event_type="strict.event",
+                             payload=bad_payload, idempotency_key="strict:bad-1")
+    with factory() as db:
+        assert db.scalar(select(InboxMessage)) is None
+        assert db.scalar(select(OutboxMessage)) is None
+        assert db.scalar(select(Task)) is None
