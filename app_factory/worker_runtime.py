@@ -190,8 +190,9 @@ class WorkerRuntime:
             while not self._stop_event.is_set():
                 try:
                     claimed = self._run_once(worker_id)
-                except Exception:
-                    logger.exception("worker iteration failed worker_id=%s", worker_id)
+                except Exception as exc:
+                    logger.error("worker iteration failed worker_id=%s error_type=%s",
+                                 worker_id, type(exc).__name__)
                     claimed = False
                 if not claimed:
                     self._stop_event.wait(self.config.poll_interval_seconds)
@@ -202,8 +203,14 @@ class WorkerRuntime:
         lease: TaskLease | None = None
         handler: TaskHandler | None = None
 
+        # A stop request must prevent a new claim, including a stop racing this loop.
+        if self._stop_event.is_set():
+            return False
+
         # Only task types with explicitly registered handlers are claimable.
         for task_type, candidate in self._handlers.items():
+            if self._stop_event.is_set():
+                return False
             with self._session_factory.begin() as db:
                 lease = claim_next_task(
                     db,
@@ -245,8 +252,11 @@ class WorkerRuntime:
         except TaskCancelled as exc:
             self._record_failure(lease, context, str(exc) or "task cancelled", immediate=True)
         except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"[:4000]
-            logger.exception("task handler failed task_id=%s worker_id=%s", lease.task_id, worker_id)
+            # Exception messages can contain credentials or request data; persist
+            # only the exception class and keep payloads/secrets out of logs.
+            message = f"{type(exc).__name__}: handler raised an exception"
+            logger.error("task handler failed task_id=%s worker_id=%s error_type=%s",
+                         lease.task_id, worker_id, type(exc).__name__)
             self._record_failure(lease, context, message, immediate=False)
         else:
             if not context.lease_lost:
@@ -260,9 +270,10 @@ class WorkerRuntime:
                             lease_generation=lease.lease_generation,
                             result=result,
                         )
-                except Exception:
+                except Exception as exc:
                     # A lost/fenced lease must never be reported as successful.
-                    logger.exception("task completion was not committed task_id=%s", lease.task_id)
+                    logger.error("task completion not committed task_id=%s error_type=%s",
+                                 lease.task_id, type(exc).__name__)
         finally:
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=self.config.heartbeat_interval_seconds + 1.0)
@@ -288,8 +299,9 @@ class WorkerRuntime:
                         lease.lease_generation,
                         lease_seconds=self.config.lease_seconds,
                     )
-            except Exception:
-                logger.exception("heartbeat failed; abandoning task result task_id=%s", lease.task_id)
+            except Exception as exc:
+                logger.error("heartbeat failed; abandoning task result task_id=%s error_type=%s",
+                             lease.task_id, type(exc).__name__)
                 context._lease_lost_event.set()
                 context._cancel_event.set()
                 return
@@ -320,5 +332,6 @@ class WorkerRuntime:
                     error=message[:4000],
                     retry_delay_seconds=0.0 if immediate else None,
                 )
-        except Exception:
-            logger.exception("task failure state could not be committed task_id=%s", lease.task_id)
+        except Exception as exc:
+            logger.error("task failure state not committed task_id=%s error_type=%s",
+                         lease.task_id, type(exc).__name__)
