@@ -62,10 +62,7 @@ def test_claim_acknowledges_with_fencing_lease(factory):
     assert delivery.payload == {"command": "inspect"}
     assert delivery.lease_generation == 1
 
-    # Acknowledgement uses the exact durable task ID and lease proof.
-    delivery = type("DeliveryWithTaskId", (), {
-        **delivery.__dict__, "task_id": task_id,
-    })()
+    assert delivery.task_id == task_id
     with factory.begin() as db:
         assert broker.acknowledge(db, delivery, result={"accepted": True}) == "completed"
     with factory() as db:
@@ -78,9 +75,7 @@ def test_retry_uses_bounded_task_engine_retry_and_safe_error_code(factory):
         task_id = broker.publish(db, envelope())
     with factory.begin() as db:
         delivery = broker.claim(db, "agent-worker", lease_seconds=30)
-    delivery = type("DeliveryWithTaskId", (), {
-        **delivery.__dict__, "task_id": task_id,
-    })()
+    assert delivery.task_id == task_id
     with factory.begin() as db:
         assert broker.retry(
             db, delivery, failure_code="PROVIDER_BUSY", retry_delay_seconds=0,
