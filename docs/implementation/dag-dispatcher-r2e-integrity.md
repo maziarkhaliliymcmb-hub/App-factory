@@ -8,6 +8,7 @@ An independent review identified that the initial dispatcher compared a run's pi
 
 ## Controls added
 
+- Revalidate definitions against the host-supplied registered task-type set at registration; dispatch also requires the current runtime's registered task-type set.
 - Recompute canonical SHA-256 from the stored definition JSON at registration, run creation, dispatch, and cancellation boundaries.
 - Reject a definition row whose JSON content no longer matches its digest.
 - Verify every WorkflowNodeRun record set matches the pinned definition's exact node IDs, task types, payloads, and sorted dependency lists.
