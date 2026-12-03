@@ -73,8 +73,8 @@ def _assert_node_snapshots(
             raise RuntimeError(f"workflow node {node.node_id} differs from its pinned definition")
         if node.status in {"queued", "running", "succeeded", "failed"} and node.task_id is None:
             raise RuntimeError(f"workflow node {node.node_id} has an execution state without a Task")
-        if node.status == "pending" and node.task_id is not None:
-            raise RuntimeError(f"pending workflow node {node.node_id} unexpectedly references a Task")
+        if node.status in {"pending", "skipped"} and node.task_id is not None:
+            raise RuntimeError(f"{node.status} workflow node {node.node_id} unexpectedly references a Task")
     return specs
 
 
@@ -212,6 +212,8 @@ def create_workflow_run(
         ))
         if existing is None or existing.definition_digest != definition.definition_digest:
             raise ValueError("workflow run idempotency key conflicts with another run")
+        if existing.max_concurrency != concurrency:
+            raise ValueError("workflow run idempotency key is bound to a different concurrency limit")
         return existing
 
     _audit(db, actor_id=created_by, action="workflow.run.create",
