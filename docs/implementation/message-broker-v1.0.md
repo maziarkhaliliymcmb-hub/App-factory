@@ -10,7 +10,7 @@
 
 Every published message has:
 - stable caller-supplied `message_id`;
-- `message_type` used for handler/capability routing;
+- `message_type` used for handler/capability routing, stored under the reserved `mb:` Task Engine namespace and isolated from ordinary Task types;
 - JSON-object payload;
 - schema version (`1.0` in this implementation);
 - optional project/run scope, priority, and availability time.
@@ -19,8 +19,9 @@ The durable Task Engine idempotency key is derived from the message ID. Re-publi
 
 ## Delivery semantics
 
-- `publish` persists the envelope through `enqueue_task`.
-- `claim` obtains a Task Engine lease and returns the message with the exact worker identity, opaque lease token, and fencing generation.
+- `publish` persists the envelope through `enqueue_task` using task type `mb:<message_type>`.
+- `claim` requires an explicit message type and leases only that exact reserved Broker task type. It cannot claim, retry, or fail ordinary Task types, even when their task_type string matches the message_type.
+- A malformed envelope is rejected only after a lease has been obtained from the reserved Broker namespace.
 - `acknowledge` completes the underlying task using the lease proof.
 - `retry` delegates retry policy and attempt exhaustion to the Task Engine. Only a constrained failure code is accepted; raw exception text is not stored.
 - Delivery is at-least-once, not exactly-once. Consumers must make external side effects idempotent.
@@ -31,6 +32,10 @@ All methods accept a caller-owned SQLAlchemy session. The caller owns transactio
 
 This adapter does not authenticate callers or grant permissions. Authorization must be enforced by the future authenticated Orchestrator/Policy boundary before `publish` or `claim` is called. The adapter does not start workers, schedulers, network listeners, or services. It is an in-process library component only.
 
-## Verification\n\nThe CI unit job runs the broker contract tests alongside Task Engine, Worker Runtime, and repository validator tests. PostgreSQL concurrency verification remains a separate CI job.\n\n## Known limitation in this slice
+## Verification
+
+The CI unit job runs the broker contract tests alongside Task Engine, Worker Runtime, and repository validator tests. Regression tests prove that ordinary Tasks remain queued and unmodified when the Broker claims a matching message type, and that omitting the message type is rejected before mutation. PostgreSQL concurrency verification remains a separate CI job.
+
+## Known limitation in this slice
 
 The first adapter is database-backed and process-local at the API boundary. A networked broker transport, durable inbox/outbox for external delivery, dead-letter administration, per-agent authorization, and owner approval enforcement remain future work.

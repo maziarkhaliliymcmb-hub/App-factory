@@ -91,7 +91,7 @@ def test_retry_rejects_untrusted_error_text(factory):
     with factory.begin() as db:
         task_id = broker.publish(db, envelope())
     with factory.begin() as db:
-        delivery = broker.claim(db, "agent-worker", lease_seconds=30)
+        delivery = broker.claim(db, "agent-worker", lease_seconds=30, message_type="agent.command")
     delivery = type("DeliveryWithTaskId", (), {
         **delivery.__dict__, "task_id": task_id,
     })()

@@ -23,6 +23,13 @@ from app_factory.task_engine import (
 
 
 _FAILURE_CODE = re.compile(r"^[A-Z0-9_.-]{1,80}$")
+_BROKER_TASK_TYPE_PREFIX = "mb:"
+
+
+def _broker_task_type(message_type: str) -> str:
+    if not isinstance(message_type, str) or not 1 <= len(message_type) <= 97:
+        raise ValueError("message_type must contain 1..97 characters")
+    return _BROKER_TASK_TYPE_PREFIX + message_type
 
 
 @dataclass(frozen=True)
@@ -39,8 +46,7 @@ class MessageEnvelope:
     schema_version: str = "1.0"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.message_type, str) or not 1 <= len(self.message_type) <= 100:
-            raise ValueError("message_type must contain 1..100 characters")
+        _broker_task_type(self.message_type)
         if not isinstance(self.message_id, str) or not 1 <= len(self.message_id) <= 200:
             raise ValueError("message_id must contain 1..200 characters")
         if not isinstance(self.payload, dict):
@@ -74,7 +80,7 @@ class MessageBroker(Protocol):
 
     def claim(
         self, db: Session, worker_id: str, *, lease_seconds: int = 60,
-        message_type: str | None = None,
+        message_type: str,
     ) -> MessageDelivery | None:
         ...
 
@@ -98,9 +104,10 @@ class DatabaseTaskBroker:
     def publish(self, db: Session, envelope: MessageEnvelope, *, actor_id: str = "system") -> str:
         task = enqueue_task(
             db,
-            task_type=envelope.message_type,
+            task_type=_broker_task_type(envelope.message_type),
             payload={
                 "schema_version": envelope.schema_version,
+                "message_type": envelope.message_type,
                 "message_id": envelope.message_id,
                 "body": envelope.payload,
             },
@@ -117,8 +124,9 @@ class DatabaseTaskBroker:
         self, db: Session, worker_id: str, *, lease_seconds: int = 60,
         message_type: str | None = None,
     ) -> MessageDelivery | None:
+        broker_task_type = _broker_task_type(message_type)
         lease: TaskLease | None = claim_next_task(
-            db, worker_id, lease_seconds=lease_seconds, task_type=message_type,
+            db, worker_id, lease_seconds=lease_seconds, task_type=broker_task_type,
         )
         if lease is None:
             return None
@@ -127,6 +135,7 @@ class DatabaseTaskBroker:
         if (
             not isinstance(payload, dict)
             or payload.get("schema_version") != "1.0"
+            or payload.get("message_type") != message_type
             or not isinstance(payload.get("message_id"), str)
             or not isinstance(payload.get("body"), dict)
         ):
@@ -141,7 +150,7 @@ class DatabaseTaskBroker:
         return MessageDelivery(
             task_id=lease.task_id,
             message_id=payload["message_id"],
-            message_type=lease.task_type,
+            message_type=payload["message_type"],
             payload=payload["body"],
             worker_id=lease.worker_id,
             lease_token=lease.lease_token,
