@@ -1,0 +1,45 @@
+name: App Factory Runtime
+
+on:
+  push:
+    branches: [main, agent/claude-dev]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests/test_task_engine.py tests/test_validate.py
+
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: appfactory
+          POSTGRES_PASSWORD: appfactory
+          POSTGRES_DB: appfactory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U appfactory -d appfactory_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Prove concurrent lease claims on PostgreSQL
+        env:
+          APP_FACTORY_DATABASE_URL: postgresql+psycopg://appfactory:appfactory@localhost:5432/appfactory_test
+        run: python -m pytest -q tests/test_postgres_concurrency.py
