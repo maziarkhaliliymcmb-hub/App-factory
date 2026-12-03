@@ -233,7 +233,7 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
     if task is None:
         raise ValueError("task not found")
     if task.cancel_requested_at is not None:
-        values.update(status="cancelled", cancelled_at=current, error=None)
+        values.update(status="cancelled", cancelled_at=current, error=None, failure_code=None)
         outcome = "cancelled"
     elif error is not None:
         delay = calculate_retry_delay(task.attempts) if retry_delay_seconds is None else max(0.0, min(float(retry_delay_seconds), 86400.0))
@@ -243,7 +243,7 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
                       available_at=current + timedelta(seconds=delay) if can_retry else current)
         outcome = values["status"]
     else:
-        values.update(status="completed", result=result or {}, error=None)
+        values.update(status="completed", result=result or {}, error=None, failure_code=None)
         outcome = "completed"
     changed = db.execute(update(Task).where(
         Task.id == task_id, Task.status == "running", Task.claimed_by == worker_id,
