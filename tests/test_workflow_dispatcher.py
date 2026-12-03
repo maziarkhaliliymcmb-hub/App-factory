@@ -47,7 +47,7 @@ def make_definition(nodes, edges, max_concurrency=2):
 def setup_run(factory, nodes, edges, max_concurrency=2):
     validated = make_definition(nodes, edges, max_concurrency)
     with factory.begin() as db:
-        definition = register_workflow_definition(db, validated, created_by="owner")
+        definition = register_workflow_definition(db, validated, created_by="owner", registered_task_types={"build", "test", "package"})
         run = create_workflow_run(
             db, workflow_type="test.pipeline", definition_version=1,
             idempotency_key="run-001", created_by="owner",
@@ -74,8 +74,8 @@ def test_register_definition_is_idempotent_and_version_immutable(factory):
         [{"id": "a", "task_type": "build", "payload": {}}], []
     )
     with factory.begin() as db:
-        first = register_workflow_definition(db, validated, created_by="owner")
-        same = register_workflow_definition(db, validated, created_by="owner")
+        first = register_workflow_definition(db, validated, created_by="owner", registered_task_types={"build", "test", "package"})
+        same = register_workflow_definition(db, validated, created_by="owner", registered_task_types={"build", "test", "package"})
         assert first.id == same.id
     changed = make_definition(
         [{"id": "a", "task_type": "build", "payload": {"changed": True}}], []
@@ -93,7 +93,7 @@ def test_create_run_is_idempotent_and_materializes_dependencies(factory):
     edges = [{"from": "a", "to": "b"}]
     validated = make_definition(nodes, edges)
     with factory.begin() as db:
-        register_workflow_definition(db, validated, created_by="owner")
+        register_workflow_definition(db, validated, created_by="owner", registered_task_types={"build", "test", "package"})
         first = create_workflow_run(
             db, workflow_type="test.pipeline", definition_version=1,
             idempotency_key="same-key", created_by="owner",
@@ -118,7 +118,7 @@ def test_dispatch_only_releases_roots_then_successors(factory):
     ]
     run_id, _ = setup_run(factory, nodes, [{"from": "a", "to": "b"}])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 2
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 2
     with factory() as db:
         rows = db.scalars(select(WorkflowNodeRun).where(
             WorkflowNodeRun.workflow_run_id == run_id
@@ -129,7 +129,7 @@ def test_dispatch_only_releases_roots_then_successors(factory):
         assert by_id["c"].status == "queued"
     claim_and_finish(factory, "build", worker_id="worker-build")
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
     with factory() as db:
         by_id = {
             row.node_id: row for row in db.scalars(select(WorkflowNodeRun).where(
@@ -148,15 +148,15 @@ def test_dispatch_is_idempotent_and_respects_concurrency(factory):
     ]
     run_id, _ = setup_run(factory, nodes, [], max_concurrency=2)
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 2
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 2
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 0
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 0
     with factory() as db:
         assert db.scalar(select(Task).where(Task.run_id == run_id)).status == "queued"
         assert db.query(Task).filter(Task.run_id == run_id).count() == 2
     claim_and_finish(factory, "build", worker_id="worker-one")
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
     with factory() as db:
         assert db.query(Task).filter(Task.run_id == run_id).count() == 3
 
@@ -169,10 +169,10 @@ def test_terminal_failure_skips_descendants_but_keeps_independent_branch(factory
     ]
     run_id, _ = setup_run(factory, nodes, [{"from": "a", "to": "b"}])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 2
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 2
     claim_and_finish(factory, "build", worker_id="worker-fail", error="failed")
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 0
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 0
     with factory() as db:
         by_id = {
             row.node_id: row for row in db.scalars(select(WorkflowNodeRun).where(
@@ -186,7 +186,7 @@ def test_terminal_failure_skips_descendants_but_keeps_independent_branch(factory
         assert db.get(WorkflowRun, run_id).status == "running"
     claim_and_finish(factory, "package", worker_id="worker-independent")
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 0
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 0
     with factory() as db:
         assert db.get(WorkflowRun, run_id).status == "failed"
 
@@ -198,7 +198,7 @@ def test_cancel_queued_workflow_cancels_pending_nodes_and_tasks(factory):
     ]
     run_id, _ = setup_run(factory, nodes, [{"from": "a", "to": "b"}])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
     with factory.begin() as db:
         assert cancel_workflow_run(db, run_id, actor_id="owner") == "cancelled"
     with factory() as db:
@@ -212,7 +212,7 @@ def test_running_workflow_cancellation_waits_for_task_cooperation(factory):
     nodes = [{"id": "a", "task_type": "build", "payload": {}}]
     run_id, _ = setup_run(factory, nodes, [])
     with factory.begin() as db:
-        dispatch_ready(db, run_id, actor_id="dispatcher")
+        dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher")
     with factory.begin() as db:
         lease = claim_next_task(db, "worker", task_type="build")
     with factory.begin() as db:
@@ -225,7 +225,7 @@ def test_running_workflow_cancellation_waits_for_task_cooperation(factory):
             lease_generation=lease.lease_generation, result={"late": True},
         ) == "cancelled"
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 0
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 0
     with factory() as db:
         assert db.get(WorkflowRun, run_id).status == "cancelled"
 
@@ -233,9 +233,9 @@ def test_running_workflow_cancellation_waits_for_task_cooperation(factory):
 def test_dispatch_rejects_missing_run_and_invalid_limit(factory):
     with factory.begin() as db:
         with pytest.raises(ValueError, match="not found"):
-            dispatch_ready(db, "missing", actor_id="dispatcher")
+            dispatch_ready(db, "missing", registered_task_types={"build"}, actor_id="dispatcher")
         with pytest.raises(ValueError, match="limit"):
-            dispatch_ready(db, "missing", actor_id="dispatcher", limit=0)
+            dispatch_ready(db, "missing", registered_task_types={"build"}, actor_id="dispatcher", limit=0)
 
 
 def test_run_idempotency_rejects_changed_concurrency_limit(factory):
@@ -243,7 +243,7 @@ def test_run_idempotency_rejects_changed_concurrency_limit(factory):
         [{"id": "a", "task_type": "build", "payload": {}}], [], max_concurrency=2
     )
     with factory.begin() as db:
-        register_workflow_definition(db, validated, created_by="owner")
+        register_workflow_definition(db, validated, created_by="owner", registered_task_types={"build", "test", "package"})
         create_workflow_run(
             db, workflow_type="test.pipeline", definition_version=1,
             idempotency_key="fixed", created_by="owner", max_concurrency=1,
@@ -269,14 +269,14 @@ def test_registration_rejects_forged_validated_digest(factory):
     )
     with factory.begin() as db:
         with pytest.raises(ValueError, match="digest"):
-            register_workflow_definition(db, forged, created_by="owner")
+            register_workflow_definition(db, forged, created_by="owner", registered_task_types={"build", "test", "package"})
 
 
 def test_cancel_after_all_tasks_complete_does_not_overwrite_success(factory):
     nodes = [{"id": "a", "task_type": "build", "payload": {}}]
     run_id, _ = setup_run(factory, nodes, [])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
     claim_and_finish(factory, "build", worker_id="worker-finish")
     with factory.begin() as db:
         assert cancel_workflow_run(db, run_id, actor_id="owner") == "succeeded"
@@ -296,7 +296,7 @@ def test_dispatch_rejects_tampered_pinned_definition(factory):
         definition.definition = changed
     with factory.begin() as db:
         with pytest.raises(RuntimeError, match="does not match its digest"):
-            dispatch_ready(db, run_id, actor_id="dispatcher")
+            dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher")
 
 
 def test_dispatch_rejects_tampered_node_snapshot(factory):
@@ -309,14 +309,14 @@ def test_dispatch_rejects_tampered_node_snapshot(factory):
         node.payload = {"safe": False}
     with factory.begin() as db:
         with pytest.raises(RuntimeError, match="differs from its pinned definition"):
-            dispatch_ready(db, run_id, actor_id="dispatcher")
+            dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher")
 
 
 def test_dispatch_rejects_task_link_to_a_different_run(factory):
     nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
     run_id, _ = setup_run(factory, nodes, [])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
         node = db.scalar(select(WorkflowNodeRun).where(
             WorkflowNodeRun.workflow_run_id == run_id
         ))
@@ -324,14 +324,14 @@ def test_dispatch_rejects_task_link_to_a_different_run(factory):
         task.run_id = "foreign-run"
     with factory.begin() as db:
         with pytest.raises(RuntimeError, match="does not match workflow run"):
-            dispatch_ready(db, run_id, actor_id="dispatcher")
+            dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher")
 
 
 def test_cancel_rejects_foreign_task_link_without_cancelling_foreign_task(factory):
     nodes = [{"id": "a", "task_type": "build", "payload": {"safe": True}}]
     run_id, _ = setup_run(factory, nodes, [])
     with factory.begin() as db:
-        assert dispatch_ready(db, run_id, actor_id="dispatcher") == 1
+        assert dispatch_ready(db, run_id, registered_task_types={"build", "test", "package"}, actor_id="dispatcher") == 1
         node = db.scalar(select(WorkflowNodeRun).where(
             WorkflowNodeRun.workflow_run_id == run_id
         ))
