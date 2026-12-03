@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import DateTime, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app_factory.persistence.base import Base
@@ -21,7 +21,6 @@ def utc_now() -> datetime:
 class Task(Base):
     __tablename__ = "af_tasks"
     __table_args__ = (
-        UniqueConstraint("idempotency_key", name="uq_af_tasks_idempotency_key"),
         Index("ix_af_tasks_queue", "status", "available_at", "priority", "created_at"),
         Index("ix_af_tasks_expiry", "status", "lease_expires_at"),
     )
