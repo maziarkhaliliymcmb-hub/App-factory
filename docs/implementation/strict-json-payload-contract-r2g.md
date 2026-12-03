@@ -15,7 +15,7 @@ The root payload/result must be a JSON object. Recursively accepted values are:
 - Finite floating-point numbers and integers
 - Booleans and null
 
-The validator rejects NaN, positive/negative infinity, non-string object keys (including nested keys), tuples, sets, bytes, custom objects, circular references, invalid surrogate strings, and unsupported Python container/scalar types. Values are rejected rather than silently coerced.
+The validator rejects NaN, positive/negative infinity, non-string object keys (including nested keys), tuples, sets, bytes, custom objects, circular references, invalid surrogate strings, PostgreSQL-incompatible U+0000 NUL characters, and unsupported Python container/scalar types. Values are rejected rather than silently coerced.
 
 ## Enforcement points
 
