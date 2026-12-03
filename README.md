@@ -2,7 +2,7 @@
 
 A governed chain of AI agents that designs, builds, tests and prepares **Android and iOS** apps from an idea to an installable build.
 
-> **Status: pilot preparation.** This repository holds the contracts, templates, Playbook and CI templates for the pilot of the *plan under review* (see [docs/pipeline.md](docs/pipeline.md)). No agent, worker, CI workflow, secret or deployment is active. The extended six-layer agent architecture recorded in Notion is conditional on the pilot succeeding (see [docs/pilot-success-criteria.md](docs/pilot-success-criteria.md)) and on separate owner approval.
+> **Status: pilot preparation.** This repository holds the contracts, templates, Playbook and CI checks for the pilot of the *plan under review* (see [docs/pipeline.md](docs/pipeline.md)). A test-only GitHub Actions workflow validates migrations, unit/worker-runtime behavior and PostgreSQL lease concurrency. No agent or worker service is running; no secrets, signing, publishing or production deployment are active. The extended six-layer agent architecture recorded in Notion is conditional on the pilot succeeding (see [docs/pilot-success-criteria.md](docs/pilot-success-criteria.md)) and on separate owner approval.
 
 ## Scope
 
