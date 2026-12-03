@@ -31,6 +31,6 @@ All methods accept a caller-owned SQLAlchemy session. The caller owns transactio
 
 This adapter does not authenticate callers or grant permissions. Authorization must be enforced by the future authenticated Orchestrator/Policy boundary before `publish` or `claim` is called. The adapter does not start workers, schedulers, network listeners, or services. It is an in-process library component only.
 
-## Known limitation in this slice
+## Verification\n\nThe CI unit job runs the broker contract tests alongside Task Engine, Worker Runtime, and repository validator tests. PostgreSQL concurrency verification remains a separate CI job.\n\n## Known limitation in this slice
 
 The first adapter is database-backed and process-local at the API boundary. A networked broker transport, durable inbox/outbox for external delivery, dead-letter administration, per-agent authorization, and owner approval enforcement remain future work.
