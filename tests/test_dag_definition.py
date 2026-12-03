@@ -126,3 +126,12 @@ def test_hard_node_and_concurrency_limits_are_enforced(definition):
             registered_task_types={"build", "test", "package"},
             max_concurrency_limit=1,
         )
+
+
+def test_payload_rejects_non_string_keys_and_non_finite_numbers(definition):
+    definition["nodes"][0]["payload"] = {1: "numeric key"}
+    with pytest.raises(ValueError, match="strict JSON"):
+        validate(definition)
+    definition["nodes"][0]["payload"] = {"not_finite": float("nan")}
+    with pytest.raises(ValueError, match="strict JSON"):
+        validate(definition)
