@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import secrets
@@ -29,8 +30,72 @@ def utc_now(value: datetime | None = None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def validate_json_object(value: object, *, field: str = "payload") -> dict:
+    """Validate a strict JSON object without coercing Python-only values.
+
+    Accepted values are objects with string keys, arrays, strings, finite
+    numbers, booleans, and null. Tuples, sets, bytes, custom objects, non-string
+    keys, non-finite floats, cycles, and invalid UTF-8 surrogate strings fail.
+    """
+    if type(value) is not dict:
+        raise ValueError(f"{field} must be a JSON object")
+
+    active: set[int] = set()
+
+    def visit(item: object, path: str) -> None:
+        item_type = type(item)
+        if item is None or item_type is bool or item_type is int:
+            return
+        if item_type is float:
+            if not math.isfinite(item):
+                raise ValueError(f"{field} contains a non-finite number at {path}")
+            return
+        if item_type is str:
+            try:
+                item.encode("utf-8", errors="strict")
+            except UnicodeEncodeError as exc:
+                raise ValueError(f"{field} contains an invalid Unicode string at {path}") from exc
+            # PostgreSQL jsonb rejects U+0000 even though Python's JSON encoder
+            # can escape it. Reject it here for consistent SQLite/PostgreSQL behavior.
+            if "\x00" in item:
+                raise ValueError(f"{field} contains a PostgreSQL-incompatible NUL character at {path}")
+            return
+        if item_type is list or item_type is dict:
+            identity = id(item)
+            if identity in active:
+                raise ValueError(f"{field} contains a circular reference at {path}")
+            active.add(identity)
+            try:
+                if item_type is list:
+                    for index, child in enumerate(item):
+                        visit(child, f"{path}[{index}]")
+                else:
+                    for key, child in item.items():
+                        if type(key) is not str:
+                            raise ValueError(f"{field} contains a non-string object key at {path}")
+                        visit(key, f"{path}.<key>")
+                        visit(child, f"{path}.{key}")
+            finally:
+                active.remove(identity)
+            return
+        raise ValueError(f"{field} contains a non-JSON value at {path}")
+
+    try:
+        visit(value, "$")
+    except RecursionError as exc:
+        raise ValueError(f"{field} exceeds the supported JSON nesting depth") from exc
+    return value
+
+
 def canonical_payload_hash(payload: dict) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    validated = validate_json_object(payload)
+    try:
+        encoded = json.dumps(
+            validated, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8", errors="strict")
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError) as exc:
+        raise ValueError("payload cannot be represented as canonical strict JSON") from exc
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -85,8 +150,7 @@ def enqueue_task(db: Session, *, task_type: str, payload: dict,
                  available_at: datetime | None = None, actor_id: str = "system") -> Task:
     if not task_type or len(task_type) > 100:
         raise ValueError("task_type must contain 1..100 characters")
-    if not isinstance(payload, dict):
-        raise ValueError("payload must be a JSON object")
+    validate_json_object(payload, field="payload")
     if not 1 <= max_attempts <= 20:
         raise ValueError("max_attempts must be between 1 and 20")
     if idempotency_key is not None and not 1 <= len(idempotency_key) <= 200:
@@ -219,8 +283,8 @@ def finish_task(db: Session, task_id: str, *, worker_id: str, lease_token: str,
                 failure_code: str = "HANDLER_ERROR", now: datetime | None = None) -> str:
     if not worker_id or not lease_token or lease_generation < 1:
         raise ValueError("valid worker_id, lease_token and lease_generation are required")
-    if result is not None and not isinstance(result, dict):
-        raise ValueError("result must be a JSON object")
+    if result is not None:
+        validate_json_object(result, field="result")
     if not isinstance(retryable, bool):
         raise ValueError("retryable must be a boolean")
     if not isinstance(failure_code, str) or not re.fullmatch(r"[A-Z0-9_.-]{1,80}", failure_code):

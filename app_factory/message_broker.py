@@ -19,6 +19,7 @@ from app_factory.task_engine import (
     claim_next_task,
     enqueue_task,
     finish_task,
+    validate_json_object,
 )
 
 
@@ -49,8 +50,7 @@ class MessageEnvelope:
         _broker_task_type(self.message_type)
         if not isinstance(self.message_id, str) or not 1 <= len(self.message_id) <= 200:
             raise ValueError("message_id must contain 1..200 characters")
-        if not isinstance(self.payload, dict):
-            raise ValueError("message payload must be a JSON object")
+        validate_json_object(self.payload, field="message payload")
         if self.schema_version != "1.0":
             raise ValueError("unsupported message schema_version")
         if not isinstance(self.priority, int) or not -1000 <= self.priority <= 1000:
@@ -95,7 +95,7 @@ class MessageBroker(Protocol):
 
 
 class DatabaseTaskBroker:
-    """Initial broker adapter using af_tasks as its durable queue and ledger.
+    """Initial broker adapter using af_tasks as its durable queue.
 
     This is an adapter, not a second queue implementation. The Task Engine
     remains authoritative for idempotency, leases, fencing, retry and audit.

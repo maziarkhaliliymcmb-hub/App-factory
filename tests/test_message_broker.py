@@ -144,3 +144,17 @@ def test_claim_requires_message_type_before_any_task_mutation(factory):
         assert db.get(Task, ordinary.id).attempts == 0
         assert db.get(Task, broker_task_id).status == "queued"
         assert db.get(Task, broker_task_id).attempts == 0
+
+
+@pytest.mark.parametrize("bad_payload", [
+    {"nested": float("nan")},
+    {"nested": float("-inf")},
+    {"nested": {9: "non-string key"}},
+    {"nested": (1, 2)},
+    {"nested": {1, 2}},
+    {"nested": b"bytes"},
+    {"nested": "\x00"},
+])
+def test_message_envelope_rejects_non_strict_json_payloads(bad_payload):
+    with pytest.raises(ValueError):
+        envelope(payload=bad_payload)
