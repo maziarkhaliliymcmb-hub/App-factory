@@ -1,6 +1,6 @@
 # R2-H — CI Reproducibility and Workflow Governance
 
-**Status:** Implemented on a follow-up branch stacked on PR #11. CI validation pending.
+**Status:** Implemented and exact-head CI validated on `ebc623726450bc2bc08866e520949ea17090a5de`. Push run passed: 109 unit tests and 7 PostgreSQL concurrency tests.
 
 ## Scope
 
@@ -41,7 +41,10 @@ No runtime code, Task lifecycle, database schema, worker process, scheduler, Age
 - Run repository contract validator and all unit tests.
 - Run SQLite migration upgrade.
 - Run PostgreSQL 16 migration upgrade and concurrency tests.
-- Confirm exact-head Push and Pull Request CI are green before considering this slice complete.
+- Exact-head Push run [47057485604](https://github.com/maziarkhaliliymcmb-hub/App-factory/actions/runs/47057485604): PASS.
+- Unit job: 109 passed; SQLite migration and repository contract validator passed.
+- PostgreSQL job: migration 0001–0004 upgraded on PostgreSQL 16; 7 concurrency tests passed.
+- The Push event was verified on exact head `ebc623726450bc2bc08866e520949ea17090a5de`. No separate Pull Request event run was returned for this Draft PR.
 
 ## GitHub
 
