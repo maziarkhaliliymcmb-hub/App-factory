@@ -153,7 +153,6 @@ def test_dispatch_is_idempotent_and_respects_concurrency(factory):
         assert dispatch_ready(db, run_id, actor_id="dispatcher") == 0
     with factory() as db:
         assert db.scalar(select(Task).where(Task.run_id == run_id)).status == "queued"
-        assert db.scalar(select(Task.id).where(Task.run_id == run_id).count()) if False else True
         assert db.query(Task).filter(Task.run_id == run_id).count() == 2
     claim_and_finish(factory, "build", worker_id="worker-one")
     with factory.begin() as db:
