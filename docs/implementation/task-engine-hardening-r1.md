@@ -33,7 +33,7 @@ R1 hardens the existing durable Task Engine and explicitly started Worker Runtim
 - Task Engine tests for UTC normalization, empty error handling, retry backoff, terminal quarantine, and lease fencing.
 - Worker Runtime tests for credential rejection, cooperative timeout, non-retryable errors, and BaseException handling.
 - Existing broker, inbox/outbox, cancellation, repository contract, and PostgreSQL lease-concurrency tests.
-- CI must pass on the exact PR head before the work can be considered validated.
+- CI must pass on the exact PR head before the work can be considered validated. The workflow listens to push events on all branches and pull requests targeting any integration branch.
 
 ## Explicitly not done
 
