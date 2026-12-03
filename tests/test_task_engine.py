@@ -56,8 +56,9 @@ def test_claim_heartbeat_completion_and_token_hash(factory):
         assert stored.status == "completed" and stored.lease_token_hash is None
 
 
-def test_expired_lease_recovery_fences_stale_worker(factory):
+def test_expired_lease_recovery_fences_stale_worker(factory, monkeypatch):
     start = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr("app_factory.task_engine.calculate_retry_delay", lambda attempt: 1.0)
     with factory.begin() as db:
         enqueue_task(db, task_type="unit", payload={}, max_attempts=3, available_at=start)
     with factory.begin() as db:
@@ -65,7 +66,7 @@ def test_expired_lease_recovery_fences_stale_worker(factory):
     with factory.begin() as db:
         assert recover_expired_tasks(db, now=start + timedelta(seconds=6)) == 1
     with factory.begin() as db:
-        new = claim_next_task(db, "worker-new", lease_seconds=30, now=start + timedelta(seconds=7))
+        new = claim_next_task(db, "worker-new", lease_seconds=30, now=start + timedelta(seconds=8))
         assert new.lease_generation > old.lease_generation
     with factory.begin() as db:
         with pytest.raises(ValueError, match="lost|expired|fenced"):
@@ -171,7 +172,7 @@ def test_expired_leases_use_backoff_and_eventually_enter_dead_letter(factory, mo
     with factory() as db:
         task = db.get(Task, task_id)
         assert task.status == "queued"
-        assert task.available_at == start + timedelta(seconds=13)
+        assert utc_now(task.available_at) == start + timedelta(seconds=13)
         assert db.scalar(select(DeadLetter).where(DeadLetter.task_id == task_id)) is None
     with factory.begin() as db:
         second = claim_next_task(db, "worker-2", lease_seconds=5, now=start + timedelta(seconds=14))
