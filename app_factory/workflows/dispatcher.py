@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
+from typing import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +20,7 @@ from app_factory.persistence.models import (
 from app_factory.task_engine import (
     cancel_task, canonical_payload_hash, enqueue_task, utc_now,
 )
-from app_factory.workflows.dag import ValidatedDAG
+from app_factory.workflows.dag import ValidatedDAG, validate_workflow_definition
 
 
 _TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
@@ -97,10 +98,16 @@ def _assert_task_matches_node(
 
 def register_workflow_definition(
     db: Session, validated: ValidatedDAG, *, created_by: str,
+    registered_task_types: Iterable[str],
 ) -> WorkflowDefinition:
-    """Persist a validated definition; an existing version cannot be mutated."""
+    """Revalidate against the host registry and persist an immutable version."""
     _validate_actor(created_by)
-    spec = validated.definition
+    verified = validate_workflow_definition(
+        validated.definition, registered_task_types=registered_task_types,
+    )
+    if verified.definition_digest != validated.definition_digest:
+        raise ValueError("validated workflow definition digest does not match its content")
+    spec = verified.definition
     if _definition_content_digest(spec) != validated.definition_digest:
         raise ValueError("validated workflow definition digest does not match its content")
     existing = db.scalar(select(WorkflowDefinition).where(
@@ -321,7 +328,8 @@ def _node_task_key(run: WorkflowRun, node_id: str) -> str:
 
 
 def dispatch_ready(
-    db: Session, run_id: str, *, actor_id: str, limit: int = 32,
+    db: Session, run_id: str, *, actor_id: str,
+    registered_task_types: Iterable[str], limit: int = 32,
     now: datetime | None = None,
 ) -> int:
     """Enqueue up to limit dependency-ready nodes; never execute them."""
@@ -349,6 +357,14 @@ def dispatch_ready(
         .with_for_update()
     ).all()
     definition_nodes = _assert_node_snapshots(definition, nodes)
+    registered = set(registered_task_types)
+    missing_task_types = {
+        spec["task_type"] for spec in definition_nodes.values()
+    } - registered
+    if missing_task_types:
+        raise ValueError(
+            f"workflow contains task types not registered by this runtime: {sorted(missing_task_types)}"
+        )
     _reconcile_nodes(
         db, run=run, nodes=nodes, definition_nodes=definition_nodes,
         actor_id=actor_id, now=current,
